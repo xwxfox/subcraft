@@ -248,7 +248,7 @@ pub fn environment(state: &mut UiState, ui: &mut Ui) {
             // Thumbnails render here too: the Assets panel may be hidden or show another type.
             crate::panels::shelf::generate_one_thumbnail(state, ui.ctx());
             ui.set_max_width(ENV_SHELF_COLUMNS as f32 * (ENV_TILE + 8.0));
-            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+            crate::widgets::scroll_area().max_height(320.0).show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for (i, env) in state.library.environments.iter().enumerate() {
                         let thumb = crate::panels::shelf::thumbnail(&state.shelf, &env.id);

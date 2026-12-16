@@ -1160,7 +1160,8 @@ pub(crate) fn tile(ui: &mut Ui, side: f32, thumb: Option<&egui::TextureHandle>, 
     if ui.data(|d| d.get_temp::<bool>(egui::Id::new("shelf_list_view"))).unwrap_or(false) {
         return list_row(ui, thumb, name, selected, tooltip);
     }
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(side, side + 22.0), egui::Sense::click_and_drag());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(side, side + 22.0), crate::widgets::list_row_drag_sense(ui));
+    let touch_scrolling = crate::widgets::touch_drag_scroll(ui, &resp);
     if resp.dragged()
         && egui::DragAndDrop::has_payload_of_type::<ShelfDrag>(ui.ctx())
         && let Some(p) = ui.ctx().pointer_latest_pos()
@@ -1209,7 +1210,8 @@ pub(crate) fn tile(ui: &mut Ui, side: f32, thumb: Option<&egui::TextureHandle>, 
     let galley = painter.layout_job(job);
     let text_pos = egui::pos2(rect.center().x - galley.size().x / 2.0, img.bottom() + 5.0);
     painter.galley(text_pos, galley, color);
-    resp.on_hover_text(tooltip).on_hover_cursor(egui::CursorIcon::PointingHand)
+    let resp = resp.on_hover_text(tooltip);
+    if touch_scrolling { resp } else { resp.on_hover_cursor(egui::CursorIcon::PointingHand) }
 }
 
 /// Height of a List view row.
@@ -1218,7 +1220,8 @@ pub const LIST_ROW: f32 = 30.0;
 /// List view: one full-width row per asset, a small thumbnail then the name.
 fn list_row(ui: &mut Ui, thumb: Option<&egui::TextureHandle>, name: &str, selected: bool, tooltip: &str) -> egui::Response {
     let width = ui.max_rect().width().max(40.0);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, LIST_ROW), egui::Sense::click_and_drag());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, LIST_ROW), crate::widgets::list_row_drag_sense(ui));
+    let touch_scrolling = crate::widgets::touch_drag_scroll(ui, &resp);
     if resp.dragged() && egui::DragAndDrop::has_payload_of_type::<ShelfDrag>(ui.ctx()) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
     }
@@ -1244,7 +1247,8 @@ fn list_row(ui: &mut Ui, thumb: Option<&egui::TextureHandle>, name: &str, select
     job.wrap.max_rows = 1;
     let galley = painter.layout_job(job);
     painter.galley(egui::pos2(img.right() + 8.0, rect.center().y - galley.size().y / 2.0), galley, color);
-    resp.on_hover_text(tooltip).on_hover_cursor(egui::CursorIcon::PointingHand)
+    let resp = resp.on_hover_text(tooltip);
+    if touch_scrolling { resp } else { resp.on_hover_cursor(egui::CursorIcon::PointingHand) }
 }
 
 /// Whether a shelf item can be the brush stencil: an alpha or an image from Textures.
@@ -1731,7 +1735,7 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
     let tile_size = (state.recovery.prefs.shelf_preview_size.clamp(48, 160) as f32).min((grid_width - 2.0 * f32::from(theme::PAD)).max(1.0));
     let grid_height = (ui.available_height() - 56.0).max(0.0);
     ui.allocate_ui_with_layout(egui::vec2(grid_width, grid_height), egui::Layout::top_down(egui::Align::Min), |ui| {
-    egui::ScrollArea::vertical().id_salt("shelf").auto_shrink([false, false]).min_scrolled_height(0.0).max_height(grid_height).show(ui, |ui| {
+    crate::widgets::scroll_area().id_salt("shelf").auto_shrink([false, false]).min_scrolled_height(0.0).max_height(grid_height).show(ui, |ui| {
         egui::Frame::new().inner_margin(egui::Margin::same(theme::PAD)).show(ui, |ui| ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
             ui.set_max_width((grid_width - 2.0 * f32::from(theme::PAD)).max(0.0));

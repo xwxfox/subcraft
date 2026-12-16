@@ -315,7 +315,7 @@ pub fn window(state: &mut UiState, ctx: &egui::Context) {
         if state.plugins.list.is_empty() {
             ui.weak(tr("No plugins installed"));
         }
-        egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
+        crate::widgets::scroll_area().max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
             for (i, p) in state.plugins.list.iter().enumerate() {
                 let on = plugins::is_enabled(p, &disabled);
                 egui::Frame::group(ui.style()).show(ui, |ui| {

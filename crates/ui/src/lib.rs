@@ -49,6 +49,7 @@ pub mod paths_panel;
 pub mod placement;
 pub mod pen_input;
 pub mod tablet;
+pub mod touch;
 pub mod text_panel;
 pub mod panels;
 pub mod panel_scroll;

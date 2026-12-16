@@ -139,7 +139,7 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
 
     let km: Keymap = prefs.keys();
     let mut capture = state.recovery.capture;
-    egui::ScrollArea::vertical().id_salt("shortcut_editor_list").max_height(ui.available_height().clamp(160.0, 420.0)).show(ui, |ui| {
+    crate::widgets::scroll_area().id_salt("shortcut_editor_list").max_height(ui.available_height().clamp(160.0, 420.0)).show(ui, |ui| {
         ui.label(RichText::new(tr("Keys")).font(theme::font_strong(12.5)));
         egui::Grid::new("shortcut_editor_keys").num_columns(3).spacing([12.0, 4.0]).striped(true).show(ui, |ui| {
             for info in ACTIONS {

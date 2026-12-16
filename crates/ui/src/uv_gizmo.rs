@@ -164,6 +164,15 @@ fn gesture_id() -> egui::Id {
     egui::Id::new("uv_gizmo_gesture")
 }
 
+/// Abort a manipulator drag without applying another pointer move (a touch gesture took over).
+pub fn cancel(state: &mut UiState, ui: &Ui) {
+    let dragging = ui.data(|d| d.get_temp::<Gesture>(gesture_id()).is_some());
+    ui.data_mut(|d| d.remove::<Gesture>(gesture_id()));
+    if dragging {
+        let _ = state.session.execute(Command::Seal);
+    }
+}
+
 /// Manipulator input before the 2D view's tools. Returns whether the pointer belongs to it this
 /// frame (the view then ignores the press).
 pub fn input(state: &mut UiState, ui: &Ui, response: &egui::Response, frame: Frame) -> bool {
@@ -171,6 +180,10 @@ pub fn input(state: &mut UiState, ui: &Ui, response: &egui::Response, frame: Fra
         ui.data_mut(|d| d.remove::<Gesture>(gesture_id()));
         return false;
     };
+    if state.touch.gesture_active() {
+        cancel(state, ui);
+        return true;
+    }
     let (pointer, pressed, down, mods) = ui.input(|i| (i.pointer.interact_pos(), i.pointer.primary_pressed(), i.pointer.primary_down(), i.modifiers));
     let screen = |tex: Vec2| to_uv(&projection, tex).map(|uv| frame.to_px(uv));
     let mut gesture: Option<Gesture> = ui.data(|d| d.get_temp(gesture_id()));

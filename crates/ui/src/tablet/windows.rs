@@ -11,6 +11,7 @@
 //!   General > Tablet input picks the API ([`TabletApi`]).
 #![allow(unsafe_code)] // Win32 window procedure, pointer and Wintab calls.
 
+use std::collections::HashSet;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicIsize, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -277,6 +278,10 @@ struct Shared {
     ink: InkPen,
     wintab: Option<Wintab>,
     wintab_error: Option<String>,
+    /// Windows pointer ids currently belonging to a pen, and those that sent `POINTER_UP` in
+    /// this batch (their winit Touch End is still queued for input filtering).
+    ink_pens: HashSet<u32>,
+    ink_pens_ended: HashSet<u32>,
 }
 
 impl Shared {
@@ -308,6 +313,18 @@ fn api() -> TabletApi {
 /// back to ours).
 fn with_shared<R>(f: impl FnOnce(&mut Shared) -> R) -> Option<R> {
     SHARED.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(f)
+}
+
+/// Whether a winit touch id belongs to a Windows Ink pen pointer (not a finger / touchscreen).
+pub(super) fn is_ink_pen_pointer(id: egui::TouchId) -> bool {
+    let id = id.0 as u32;
+    with_shared(|s| s.ink_pens.contains(&id) || s.ink_pens_ended.contains(&id)).unwrap_or(false)
+}
+
+/// A pointer id can be reused after this event batch; forget ended pen ids once their touches
+/// were filtered.
+pub(super) fn clear_ink_pen_ended() {
+    with_shared(|s| s.ink_pens_ended.clear());
 }
 
 /// Pose of a pen from its `POINTER_PEN_INFO`; axes the pen does not report stay upright / absent.
@@ -354,7 +371,19 @@ unsafe extern "system" fn wndproc(hwnd: Hwnd, msg: u32, wparam: usize, lparam_: 
     let keys = wparam & 0xffff;
     match msg {
         WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP => {
+            let pointer_id = (wparam & 0xffff) as u32;
             if let Some(info) = pen_info(wparam) {
+                if msg == WM_POINTERUP {
+                    with_shared(|s| {
+                        s.ink_pens.remove(&pointer_id);
+                        s.ink_pens_ended.insert(pointer_id);
+                    });
+                } else {
+                    with_shared(|s| {
+                        s.ink_pens.insert(pointer_id);
+                        s.ink_pens_ended.remove(&pointer_id);
+                    });
+                }
                 if info.pen_mask & (PEN_MASK_TILT_X | PEN_MASK_TILT_Y | PEN_MASK_ROTATION) != 0 {
                     super::report_pen_pose(pose(&info));
                 }
@@ -374,6 +403,12 @@ unsafe extern "system" fn wndproc(hwnd: Hwnd, msg: u32, wparam: usize, lparam_: 
                 if !forward {
                     return 0;
                 }
+            } else {
+                // A finger / mouse pointer reusing this id: never filter its touches as pen input.
+                with_shared(|s| {
+                    s.ink_pens.remove(&pointer_id);
+                    s.ink_pens_ended.remove(&pointer_id);
+                });
             }
         }
         WM_POINTERLEAVE | WM_POINTERCAPTURECHANGED => {
@@ -454,8 +489,16 @@ pub fn start(frame: &eframe::Frame, ctx: &egui::Context, queue: Queue, api: Tabl
         return Ok(());
     }
     API.store(api.to_u8(), Ordering::Relaxed);
-    *SHARED.lock().unwrap_or_else(|e| e.into_inner()) =
-        Some(Shared { hwnd, queue, ctx: ctx.clone(), ink: InkPen::default(), wintab: None, wintab_error: None });
+    *SHARED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Shared {
+        hwnd,
+        queue,
+        ctx: ctx.clone(),
+        ink: InkPen::default(),
+        wintab: None,
+        wintab_error: None,
+        ink_pens: HashSet::new(),
+        ink_pens_ended: HashSet::new(),
+    });
     let ours: WndProc = wndproc;
     // SAFETY: `hwnd` is the live eframe window on this (UI) thread; the previous procedure is
     // stored before any message can reach ours, because messages are dispatched on this thread.

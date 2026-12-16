@@ -1868,7 +1868,7 @@ impl SubcraftApp {
                     if self.state.welcome.items.is_empty() {
                         ui.weak(tr("Projects and models you open or save appear here."));
                     }
-                    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                    crate::widgets::scroll_area().max_height(320.0).show(ui, |ui| {
                         for recent in &self.state.welcome.items {
                             let label = if recent.available { recent.name.clone() } else { format!("{} (missing)", recent.name) };
                             if ui.add_enabled(recent.available, egui::Button::new(label)).on_hover_text(recent.path.display().to_string()).clicked() {
@@ -2601,6 +2601,8 @@ impl eframe::App for SubcraftApp {
         if let Some(p) = &mut self.view_profile { p.inject(&self.state, &mut raw_input.events); }
         let before = self.state.pen_input.synthesized;
         self.state.pen_input.fix(&mut raw_input.events);
+        self.state.touch.begin_frame();
+        self.state.touch.fix(&mut raw_input.events, &|pos| _ctx.layer_id_at(pos));
         self.state.panel_scroll.begin_frame();
         self.state.panel_scroll.filter(&mut raw_input.events, &|pos| _ctx.layer_id_at(pos));
         if log && self.state.pen_input.synthesized != before {

@@ -22,6 +22,50 @@ impl Edit {
     }
 }
 
+/// Whether this frame's pointer is driven by a touch or pen contact. egui-winit emits the
+/// contact's pointer events right after its `Event::Touch` at the same position, so a synthetic
+/// touch matches the pointer; a mouse never does.
+pub fn touch_pointer(ui: &Ui) -> bool {
+    ui.input(|i| {
+        let Some(pos) = i.pointer.interact_pos() else { return false };
+        i.events.iter().any(|e| matches!(e, egui::Event::Touch { pos: p, .. } if p.distance(pos) <= 0.5))
+    })
+}
+
+/// Sense of a list row that a mouse can drag (reorder, drag onto another row) but a touch drag
+/// scrolls: while a contact drives the pointer the row keeps its click (selection, context menu)
+/// and the enclosing `ScrollArea` gets the drag. A mouse keeps `click_and_drag` exactly.
+pub fn list_row_drag_sense(ui: &Ui) -> Sense {
+    if touch_pointer(ui) { Sense::click() } else { Sense::click_and_drag() }
+}
+
+/// A finger dragging over a row scrolls the enclosing [`scroll_area`] by the pointer movement.
+/// The row keeps a plain click sense while touched, so egui does not report it as dragged; this
+/// turns that drag into scroll delta for the `ScrollArea`, and mouse rows keep their reorder drag.
+pub fn touch_drag_scroll(ui: &Ui, response: &Response) -> bool {
+    if !response.is_pointer_button_down_on() || !touch_pointer(ui) {
+        return false;
+    }
+    let delta = ui.input(|i| i.pointer.delta());
+    if delta == Vec2::ZERO || !delta.is_finite() {
+        return false;
+    }
+    ui.scroll_with_delta(delta);
+    true
+}
+
+/// The app's vertical scroll area. Egui's `DragScroll::OnTouch` only starts dragging after an
+/// earlier frame has seen a touch event (the press of the very first touch resolves against the
+/// previous frame's widgets, before the scroll area registered its drag region), so every
+/// scrollable panel enables drag-to-scroll up front. Rows and controls on top keep their own
+/// mouse drags and clicks; dragging empty content scrolls with touch or mouse.
+pub fn scroll_area() -> egui::ScrollArea {
+    egui::ScrollArea::vertical().scroll_source(egui::scroll_area::ScrollSource {
+        drag: egui::scroll_area::DragScroll::Always,
+        ..Default::default()
+    })
+}
+
 /// Make sliders, combo boxes and text fields in `ui` stretch to the available width.
 pub fn fill_width(ui: &mut Ui) {
     let w = ui.available_width();
@@ -501,6 +545,7 @@ fn list_row_sized(ui: &mut Ui, selected: bool, sense: Sense, band: Option<Color3
 /// layer's colour tag, #780).
 pub fn list_row_tinted(ui: &mut Ui, selected: bool, sense: Sense, band: Option<Color32>, height: f32, tint: Option<Color32>, content: impl FnOnce(&mut Ui)) -> Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), sense);
+    let touch_scrolling = touch_drag_scroll(ui, &resp);
     let painter = ui.painter();
     if selected {
         painter.rect_filled(rect, CornerRadius::ZERO, ACCENT_SOFT());
@@ -522,7 +567,7 @@ pub fn list_row_tinted(ui: &mut Ui, selected: bool, sense: Sense, band: Option<C
         ui.spacing_mut().item_spacing.x = 6.0;
         content(ui);
     });
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    if touch_scrolling { resp } else { resp.on_hover_cursor(egui::CursorIcon::PointingHand) }
 }
 
 /// Fixed footer beneath a scrollable asset/layer list. Size is a UI preference, not document data.
@@ -609,5 +654,427 @@ mod tests {
         for text in ["", " ", ".", "-", "abc", "inf", "NaN", "1e999", "1,2,3", "0x10", "1.2.3"] {
             assert_eq!(parse_number(text), None, "{text:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod touch_tests {
+    use egui::{Event, FullOutput, Modifiers, PointerButton, Pos2, RawInput, Rect, TouchDeviceId, TouchId, TouchPhase, pos2, vec2};
+    use std::cell::{Cell, RefCell};
+
+    fn screen() -> Rect {
+        Rect::from_min_size(Pos2::ZERO, vec2(360.0, 240.0))
+    }
+
+    fn touch(id: u64, phase: TouchPhase, pos: Pos2) -> Event {
+        Event::Touch { device_id: TouchDeviceId(0), id: TouchId(id), phase, pos, force: None }
+    }
+
+    /// The event batch egui-winit emits for one touch contact: `Event::Touch` first, then the
+    /// synthesized pointer events at the same position.
+    fn touch_start(pos: Pos2) -> Vec<Event> {
+        vec![
+            touch(1, TouchPhase::Start, pos),
+            Event::PointerMoved(pos),
+            Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+        ]
+    }
+
+    fn touch_move(pos: Pos2) -> Vec<Event> {
+        vec![touch(1, TouchPhase::Move, pos), Event::PointerMoved(pos)]
+    }
+
+    fn touch_end(pos: Pos2) -> Vec<Event> {
+        vec![
+            touch(1, TouchPhase::End, pos),
+            Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+            Event::PointerGone,
+        ]
+    }
+
+    struct Harness {
+        ctx: egui::Context,
+        time: f64,
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            let ctx = egui::Context::default();
+            crate::theme::apply(&ctx);
+            Self { ctx, time: 0.0 }
+        }
+
+        fn frame(&mut self, events: Vec<Event>, draw: &mut dyn FnMut(&mut egui::Ui)) -> FullOutput {
+            let raw = RawInput { screen_rect: Some(screen()), time: Some(self.time), events, ..Default::default() };
+            self.time += 1.0 / 60.0;
+            let mut out = self.ctx.run_ui(raw, |ui| draw(ui));
+            out.textures_delta.clear();
+            out
+        }
+
+        fn warm(&mut self, draw: &mut dyn FnMut(&mut egui::Ui)) {
+            for _ in 0..2 {
+                self.frame(vec![], draw);
+            }
+        }
+
+        fn tap(&mut self, pos: Pos2, draw: &mut dyn FnMut(&mut egui::Ui)) -> FullOutput {
+            self.warm(draw);
+            self.frame(touch_start(pos), draw);
+            self.frame(touch_end(pos), draw);
+            self.frame(vec![], draw)
+        }
+
+        fn touch_drag(&mut self, from: Pos2, to: Pos2, steps: usize, draw: &mut dyn FnMut(&mut egui::Ui)) {
+            self.warm(draw);
+            self.frame(touch_start(from), draw);
+            for i in 1..=steps {
+                let p = from + (to - from) * (i as f32 / steps as f32);
+                self.frame(touch_move(p), draw);
+            }
+            self.frame(touch_end(to), draw);
+        }
+
+        fn mouse_drag(&mut self, from: Pos2, to: Pos2, steps: usize, draw: &mut dyn FnMut(&mut egui::Ui)) {
+            self.warm(draw);
+            let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            self.frame(vec![Event::PointerMoved(from), button(from, true)], draw);
+            for i in 1..=steps {
+                let p = from + (to - from) * (i as f32 / steps as f32);
+                self.frame(vec![Event::PointerMoved(p)], draw);
+            }
+            self.frame(vec![button(to, false)], draw);
+        }
+    }
+
+    /// Frame the scroll area with tall content; `offset` receives the current scroll offset.
+    fn scroll_frame<'a>(offset: &'a Cell<f32>, body: &'a mut dyn FnMut(&mut egui::Ui)) -> impl FnMut(&mut egui::Ui) + 'a {
+        move |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let out = crate::widgets::scroll_area().id_salt("touch_test_scroll").auto_shrink([false, false]).show(ui, |ui| {
+                    body(ui);
+                });
+                offset.set(out.state.offset.y);
+            });
+        }
+    }
+
+    fn settle(h: &mut Harness, offset: &Cell<f32>, draw: &mut dyn FnMut(&mut egui::Ui)) {
+        let mut last = offset.get();
+        for _ in 0..240 {
+            h.frame(vec![], draw);
+            let now = offset.get();
+            if (now - last).abs() < 0.01 {
+                break;
+            }
+            last = now;
+        }
+    }
+
+    fn text_center(out: &FullOutput, text: &str) -> Pos2 {
+        out.shapes.iter().find_map(|s| match &s.shape {
+            egui::epaint::Shape::Text(t) if t.galley.text() == text => Some(t.pos + t.galley.size() * 0.5),
+            _ => None,
+        }).unwrap_or_else(|| panic!("{text:?} is drawn"))
+    }
+
+    #[test]
+    fn a_touch_drag_scrolls_empty_content_with_kinetic_motion() {
+        let mut h = Harness::new();
+        let offset = Cell::new(0.0f32);
+        let mut body = |ui: &mut egui::Ui| {
+            ui.set_min_height(1000.0);
+            for i in 0..30 {
+                ui.label(format!("Row {i}"));
+            }
+        };
+        let mut draw = scroll_frame(&offset, &mut body);
+        h.warm(&mut draw);
+        let from = pos2(120.0, 190.0);
+        h.frame(touch_start(from), &mut draw);
+        for y in [170.0, 150.0, 130.0, 110.0] {
+            h.frame(touch_move(pos2(120.0, y)), &mut draw);
+        }
+        let at_release = offset.get();
+        assert!(at_release > 10.0, "the drag moved the content with the finger: {at_release}");
+        h.frame(touch_end(pos2(120.0, 110.0)), &mut draw);
+        let after_release = offset.get();
+        assert!(after_release > at_release, "the gesture keeps its velocity after release: {at_release} -> {after_release}");
+        settle(&mut h, &offset, &mut draw);
+        let settled = offset.get();
+        assert!(settled > after_release, "kinetic scrolling continues and comes to rest: {after_release} -> {settled}");
+        h.frame(vec![], &mut draw);
+        assert!((offset.get() - settled).abs() < 0.01, "the scroll settles at rest: {settled} -> {}", offset.get());
+    }
+
+    #[test]
+    fn touch_drag_on_reorderable_rows_scrolls_while_mouse_drag_still_drags_the_row_and_taps_click() {
+        let mut h = Harness::new();
+        let offset = Cell::new(0.0f32);
+        let clicked = Cell::new(0usize);
+        let dragged = Cell::new(false);
+        let mut draw = |ui: &mut egui::Ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let out = crate::widgets::scroll_area().id_salt("rows_scroll").auto_shrink([false, false]).show(ui, |ui| {
+                    for i in 0..24 {
+                        let sense = crate::widgets::list_row_drag_sense(ui);
+                        let r = crate::widgets::list_row_tinted(ui, false, sense, Some(egui::Color32::BLACK), 34.0, None, |ui| {
+                            ui.label(format!("Row {i}"));
+                        });
+                        if r.clicked() {
+                            clicked.set(clicked.get() + 1);
+                        }
+                        if r.dragged() {
+                            dragged.set(true);
+                        }
+                    }
+                });
+                offset.set(out.state.offset.y);
+            });
+        };
+        // A touch drag over the rows scrolls the list and never drags a row.
+        h.touch_drag(pos2(120.0, 160.0), pos2(120.0, 80.0), 4, &mut draw);
+        settle(&mut h, &offset, &mut draw);
+        assert!(offset.get() > 20.0, "touch drag scrolled: {}", offset.get());
+        assert!(!dragged.get(), "the row did not take the touch drag");
+        assert_eq!(clicked.get(), 0, "a drag is not a click");
+        // A mouse drag over the same rows still drags the row (reorder / drag-and-drop).
+        dragged.set(false);
+        let before_mouse = offset.get();
+        h.mouse_drag(pos2(120.0, 120.0), pos2(120.0, 160.0), 4, &mut draw);
+        assert!(dragged.get(), "mouse drag still drags the row");
+        assert!((offset.get() - before_mouse).abs() < 0.01, "the mouse drag did not scroll: {before_mouse} -> {}", offset.get());
+        // A touch tap on a row still selects it.
+        h.tap(pos2(120.0, 100.0), &mut draw);
+        assert_eq!(clicked.get(), 1, "a touch tap clicks the row");
+    }
+
+    #[test]
+    fn touch_taps_operate_buttons_checks_radios_tabs_combos_and_focus_text_fields() {
+        let mut h = Harness::new();
+        let rects: RefCell<std::collections::HashMap<&'static str, Rect>> = RefCell::new(Default::default());
+        let button = Cell::new(false);
+        let check = Cell::new(false);
+        let radio = Cell::new(0u8);
+        let tab = Cell::new(false);
+        let combo = Cell::new(0u8);
+        let text = RefCell::new(String::new());
+        let text_id = Cell::new(None);
+        let mut draw = |ui: &mut egui::Ui| {
+            let mut rects = rects.borrow_mut();
+            rects.clear();
+            egui::CentralPanel::default().show(ui, |ui| {
+                let b = ui.button("Press");
+                rects.insert("button", b.rect);
+                if b.clicked() {
+                    button.set(true);
+                }
+                let mut c = check.get();
+                let r = ui.checkbox(&mut c, "Check");
+                check.set(c);
+                rects.insert("check", r.rect);
+                let mut rv = radio.get();
+                let r = ui.radio_value(&mut rv, 1u8, "Radio 1");
+                radio.set(rv);
+                rects.insert("radio", r.rect);
+                let t = ui.selectable_label(tab.get(), "Tab");
+                rects.insert("tab", t.rect);
+                if t.clicked() {
+                    tab.set(true);
+                }
+                let mut cv = combo.get();
+                let co = egui::ComboBox::from_id_salt("combo").selected_text(format!("Choice {cv}")).show_ui(ui, |ui| {
+                    for v in 0..3u8 {
+                        ui.selectable_value(&mut cv, v, format!("Choice {v}"));
+                    }
+                });
+                combo.set(cv);
+                rects.insert("combo", co.response.rect);
+                let mut t = text.borrow_mut();
+                let te = ui.add(egui::TextEdit::singleline(&mut *t).id_salt("text"));
+                rects.insert("text", te.rect);
+                text_id.set(Some(te.id));
+            });
+        };
+        h.warm(&mut draw);
+        let centers: Vec<(&'static str, Pos2)> = rects.borrow().iter().map(|(k, r)| (*k, r.center())).collect();
+        let at = |key: &str| centers.iter().find(|entry| entry.0 == key).unwrap().1;
+        h.tap(at("button"), &mut draw);
+        assert!(button.get(), "touch tap clicks a Button");
+        h.tap(at("check"), &mut draw);
+        assert!(check.get(), "touch tap toggles a Checkbox");
+        h.tap(at("radio"), &mut draw);
+        assert_eq!(radio.get(), 1, "touch tap selects a Radio");
+        h.tap(at("tab"), &mut draw);
+        assert!(tab.get(), "touch tap activates a selectable tab");
+        h.tap(at("text"), &mut draw);
+        assert_eq!(h.ctx.memory(|m| m.focused()), text_id.get(), "touch tap focuses a TextEdit");
+        h.frame(vec![Event::Text("hi".into())], &mut draw);
+        assert_eq!(*text.borrow(), "hi", "the focused text field takes typing");
+        // ComboBox: open with a tap, then pick an entry from the popup with a tap.
+        let out = h.tap(at("combo"), &mut draw);
+        let item = text_center(&out, "Choice 2");
+        h.tap(item, &mut draw);
+        assert_eq!(combo.get(), 2, "touch tap opens a ComboBox and picks an item");
+    }
+
+    #[test]
+    fn touch_drags_sliders_and_custom_value_rows_without_scrolling_the_list() {
+        let mut h = Harness::new();
+        let offset = Cell::new(0.0f32);
+        let slider = Cell::new(0.2f32);
+        let value = Cell::new(1.0f32);
+        let slider_rect = Cell::new(Rect::NOTHING);
+        let value_rect = Cell::new(Rect::NOTHING);
+        let mut draw = |ui: &mut egui::Ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let out = crate::widgets::scroll_area().id_salt("widgets_scroll").auto_shrink([false, false]).show(ui, |ui| {
+                    let mut s = slider.get();
+                    slider_rect.set(ui.add(egui::Slider::new(&mut s, 0.0..=1.0).show_value(false)).rect);
+                    slider.set(s);
+                    ui.spacing_mut().interact_size.x = 60.0;
+                    let mut v = value.get();
+                    let r = crate::widgets::prop_row_reset(ui, "Value", &mut v, 0.0, |ui, v| {
+                        ui.add(egui::DragValue::new(v).range(0.0..=10.0).speed(0.05))
+                    });
+                    value.set(v);
+                    value_rect.set(r.rect);
+                    ui.add_space(900.0);
+                });
+                offset.set(out.state.offset.y);
+            });
+        };
+        h.warm(&mut draw);
+        let rail = slider_rect.get();
+        let from = pos2(rail.left() + rail.width() * 0.25, rail.center().y);
+        let to = pos2(rail.left() + rail.width() * 0.75, rail.center().y);
+        h.touch_drag(from, to, 4, &mut draw);
+        assert!(slider.get() > 0.55, "touch drag moved the Slider: {}", slider.get());
+        assert!(offset.get().abs() < 0.01, "the Slider took the touch drag, not the ScrollArea: {}", offset.get());
+        let from = value_rect.get().center();
+        let to = from + vec2(70.0, 0.0);
+        h.touch_drag(from, to, 5, &mut draw);
+        assert!(value.get() > 1.5, "touch drag moved the DragValue row: {}", value.get());
+        assert!(offset.get().abs() < 0.01, "the DragValue row took the touch drag: {}", offset.get());
+    }
+
+    #[test]
+    fn touch_drag_scrolls_a_scroll_area_in_a_window_and_keeps_the_window_in_place() {
+        let mut h = Harness::new();
+        let offset = Cell::new(0.0f32);
+        let window_rect = Cell::new(Rect::NOTHING);
+        let mut draw = |ui: &mut egui::Ui| {
+            if let Some(w) = egui::Window::new("Dialog").default_pos(pos2(40.0, 30.0)).resizable(false).show(ui.ctx(), |ui| {
+                let out = crate::widgets::scroll_area().id_salt("dialog_scroll").max_height(140.0).show(ui, |ui| {
+                    for i in 0..30 {
+                        ui.label(format!("Line {i}"));
+                    }
+                });
+                offset.set(out.state.offset.y);
+            }) {
+                window_rect.set(w.response.rect);
+            }
+        };
+        h.warm(&mut draw);
+        let start_rect = window_rect.get();
+        let item = text_center(&h.frame(vec![], &mut draw), "Line 2");
+        h.touch_drag(item, item - vec2(0.0, 70.0), 4, &mut draw);
+        assert!(offset.get() > 10.0, "touch drag scrolled the dialog: {}", offset.get());
+        assert_eq!(window_rect.get(), start_rect, "the window itself stayed put");
+    }
+
+    #[test]
+    fn touch_drag_scrolls_a_popup_menu_without_closing_it() {
+        let mut h = Harness::new();
+        let offset = Cell::new(0.0f32);
+        let open_frames = Cell::new(0usize);
+        let item_pos = Cell::new(None);
+        let mut draw = |ui: &mut egui::Ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.menu_button("Open menu", |ui| {
+                    open_frames.set(open_frames.get() + 1);
+                    let out = crate::widgets::scroll_area().id_salt("popup_scroll").max_height(110.0).show(ui, |ui| {
+                        for i in 0..24 {
+                            let r = ui.button(format!("Item {i}"));
+                            if i == 2 {
+                                item_pos.set(Some(r.rect.center()));
+                            }
+                        }
+                    });
+                    offset.set(out.state.offset.y);
+                });
+            });
+        };
+        h.warm(&mut draw);
+        let out = h.frame(vec![], &mut draw);
+        let menu_button = text_center(&out, "Open menu");
+        h.tap(menu_button, &mut draw);
+        assert!(open_frames.get() > 0, "the menu opened");
+        h.warm(&mut draw);
+        let start = item_pos.get().expect("menu items are drawn");
+        h.frame(touch_start(start), &mut draw);
+        for dy in [15.0, 30.0, 45.0, 60.0] {
+            h.frame(touch_move(start - vec2(0.0, dy)), &mut draw);
+        }
+        h.frame(touch_end(start - vec2(0.0, 60.0)), &mut draw);
+        assert!(offset.get() > 10.0, "touch drag scrolled the popup menu: {}", offset.get());
+        settle(&mut h, &offset, &mut draw);
+    }
+
+    #[test]
+    fn touch_drag_changes_colour_in_the_picker_without_scrolling() {
+        let mut h = Harness::new();
+        let offset = Cell::new(0.0f32);
+        let rgb = Cell::new([0.5f32, 0.5, 0.5]);
+        let recent: RefCell<Vec<[f32; 3]>> = RefCell::new(Vec::new());
+        let origin = Cell::new(Pos2::ZERO);
+        let mut draw = |ui: &mut egui::Ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let out = crate::widgets::scroll_area().id_salt("picker_scroll").auto_shrink([false, false]).show(ui, |ui| {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(ui.cursor().min, vec2(236.0, 700.0))), |ui| {
+                        origin.set(ui.cursor().min);
+                        let mut c = rgb.get();
+                        let mut rec = recent.borrow_mut();
+                        crate::color_picker::inline_picker(ui, "touch", &mut c, &mut rec);
+                        rgb.set(c);
+                    });
+                    ui.add_space(900.0);
+                });
+                offset.set(out.state.offset.y);
+            });
+        };
+        h.warm(&mut draw);
+        // The wheel is the first widget of inline_picker: a 200 px square at its origin.
+        let center = origin.get() + vec2(100.0, 100.0);
+        h.touch_drag(center + vec2(0.0, -30.0), center + vec2(25.0, 10.0), 4, &mut draw);
+        let c = rgb.get();
+        assert!(c.iter().zip([0.5, 0.5, 0.5]).any(|(a, b)| (*a - b).abs() > 0.01), "touch drag changed the picker colour: {c:?}");
+        assert!(offset.get().abs() < 0.01, "the colour wheel took the drag, not the ScrollArea: {}", offset.get());
+    }
+
+    #[test]
+    fn touch_drag_on_a_shelf_tile_scrolls_the_grid_instead_of_dragging_the_tile() {
+        let mut h = Harness::new();
+        let offset = Cell::new(0.0f32);
+        let tile_drag = Cell::new(false);
+        let mut draw = |ui: &mut egui::Ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let out = crate::widgets::scroll_area().id_salt("tiles_scroll").auto_shrink([false, false]).show(ui, |ui| {
+                    for i in 0..20 {
+                        let r = crate::panels::shelf::tile(ui, 64.0, None, &format!("Tile {i}"), false, "");
+                        if r.dragged() {
+                            tile_drag.set(true);
+                        }
+                    }
+                });
+                offset.set(out.state.offset.y);
+            });
+        };
+        h.warm(&mut draw);
+        let tile_at = text_center(&h.frame(vec![], &mut draw), "Tile 1");
+        h.touch_drag(tile_at, tile_at - vec2(0.0, 50.0), 4, &mut draw);
+        assert!(offset.get() > 10.0, "touch drag on a Shelf tile scrolled the grid: {}", offset.get());
+        assert!(!tile_drag.get(), "the tile did not take the touch drag");
+        settle(&mut h, &offset, &mut draw);
     }
 }

@@ -233,7 +233,7 @@ fn add_menu_search<T: Clone>(ui: &mut Ui, id: egui::Id, entries: impl FnOnce() -
         let found = super::search_picker::filter(&query, &entries);
         ui.separator();
         ui.set_min_width(280.0);
-        egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+        crate::widgets::scroll_area().max_height(420.0).show(ui, |ui| {
             if found.is_empty() {
                 ui.weak("No effect matches");
             }
@@ -444,7 +444,7 @@ pub fn rows(
             let is_selected = chosen.contains(&row.id);
             let renaming = rename.as_ref().is_some_and(|r| r.effect == row.id);
             let resp = ui.push_id(row.id, |ui| {
-                striped_list_row_height(ui, count - 1 - index, is_selected, (preview_size + 6.0).max(theme::EFFECT_ROW_HEIGHT), egui::Sense::click_and_drag(), |ui| {
+                striped_list_row_height(ui, count - 1 - index, is_selected, (preview_size + 6.0).max(theme::EFFECT_ROW_HEIGHT), crate::widgets::list_row_drag_sense(ui), |ui| {
                     ui.add_space(indent);
                     ui.spacing_mut().item_spacing.x = 5.0;
                     let (eye, tip) = if row.visible { (icons::EYE, "Hide effect") } else { (icons::EYE_SLASH, "Show effect") };
@@ -780,7 +780,7 @@ pub fn properties(state: &mut UiState, ui: &mut Ui) -> bool {
     let target = state.session.layer_target();
     let now = ui.input(|i| i.time);
     let mut cmds = Vec::new();
-    egui::ScrollArea::vertical().id_salt(("effect_properties", effect)).auto_shrink([false, false]).show(ui, |ui| {
+    crate::widgets::scroll_area().id_salt(("effect_properties", effect)).auto_shrink([false, false]).show(ui, |ui| {
         panel(ui, |ui| {
             if target == LayerTarget::Mask {
                 let Some(e) = layer.mask.as_ref().and_then(|m| m.effects.iter().find(|e| e.id == effect)).cloned() else { return };

@@ -50,6 +50,177 @@ pub fn physical_size(points: [f32; 2], ppp: f32) -> [u32; 2] {
 }
 
 #[cfg(test)]
+mod touch_gesture_tests {
+    use super::{apply_touch_gesture, TOUCH_PINCH_FACTOR_MAX, TOUCH_PINCH_FACTOR_MIN};
+    use crate::nav::CameraSpeed;
+    use crate::orbit::OrbitCamera;
+    use crate::touch::{TouchGesture, TouchGesturePhase};
+    use glam::{Vec2, Vec3};
+    use subcraft_mesh::Aabb;
+
+    const VIEW: [u32; 2] = [800, 600];
+    const SCALE: Vec2 = Vec2::new(2.0, 2.0);
+    const HEIGHT: f32 = 600.0;
+
+    fn base_camera() -> OrbitCamera {
+        OrbitCamera::framing(&Aabb { min: Vec3::splat(-1.0), max: Vec3::splat(1.0) })
+    }
+
+    fn changed(fingers: usize, dx: f32, dy: f32, zoom: f32, rotation: f32) -> TouchGesture {
+        TouchGesture {
+            center: egui::Pos2::ZERO,
+            translation: egui::vec2(dx, dy),
+            zoom,
+            rotation,
+            fingers,
+            phase: TouchGesturePhase::Changed,
+        }
+    }
+
+    fn apply(camera: &mut OrbitCamera, gesture: &TouchGesture, pivot: Vec3, free_rotation: bool, camera_locked: bool) {
+        apply_touch_gesture(gesture, camera, pivot, CameraSpeed::default(), free_rotation, camera_locked, SCALE, HEIGHT);
+    }
+
+    #[test]
+    fn pinch_spreads_zoom_in_and_bad_ratios_are_ignored() {
+        let base = base_camera();
+        let mut camera = base;
+        apply(&mut camera, &changed(2, 0.0, 0.0, 2.0, 0.0), base.target, false, false);
+        assert!((camera.distance - base.distance * 0.5).abs() < 1e-4, "spreading the fingers comes closer");
+        let mut camera = base;
+        apply(&mut camera, &changed(2, 0.0, 0.0, 0.5, 0.0), base.target, false, false);
+        assert!((camera.distance - base.distance * 2.0).abs() < 1e-4, "pinching together moves away");
+        // Wild pinch ratios clamp to a finite step instead of exploding.
+        let mut camera = base;
+        apply(&mut camera, &changed(2, 0.0, 0.0, 1.0e-30, 0.0), base.target, false, false);
+        assert!(camera.distance.is_finite());
+        assert!((camera.distance - base.distance * TOUCH_PINCH_FACTOR_MAX).abs() < 1e-3);
+        let mut camera = base;
+        apply(&mut camera, &changed(2, 0.0, 0.0, 1.0e30, 0.0), base.target, false, false);
+        assert!(camera.distance.is_finite());
+        assert!((camera.distance - base.distance * TOUCH_PINCH_FACTOR_MIN).abs() < 1e-3);
+        // Nonfinite, zero, negative and unit zoom factors do nothing.
+        for zoom in [0.0, -2.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1.0] {
+            let mut camera = base;
+            apply(&mut camera, &changed(2, 0.0, 0.0, zoom, 0.0), base.target, false, false);
+            assert_eq!(camera, base, "zoom {zoom}");
+        }
+    }
+
+    #[test]
+    fn two_finger_drag_orbits_around_the_pivot() {
+        let base = base_camera();
+        let pivot = base.target + Vec3::new(0.7, -0.4, 0.9);
+        let before = base.paint_camera(VIEW);
+        let pivot_screen = before.project(pivot).unwrap();
+        let pivot_depth = before.view_depth(pivot);
+        let mut camera = base;
+        apply(&mut camera, &changed(2, 40.0, 0.0, 1.0, 0.0), pivot, false, false);
+        assert!((camera.yaw - (base.yaw - 40.0 * 0.008)).abs() < 1e-5);
+        assert!((camera.pitch - base.pitch).abs() < 1e-5);
+        let pc = camera.paint_camera(VIEW);
+        assert!((pc.project(pivot).unwrap().truncate() - pivot_screen.truncate()).length() < 0.05);
+        assert!((pc.view_depth(pivot) - pivot_depth).abs() < 1e-3);
+        let mut camera = base;
+        apply(&mut camera, &changed(2, 0.0, 25.0, 1.0, 0.0), pivot, false, false);
+        assert!(camera.pitch > base.pitch);
+        let pc = camera.paint_camera(VIEW);
+        assert!((pc.project(pivot).unwrap().truncate() - pivot_screen.truncate()).length() < 0.05);
+        assert!((pc.view_depth(pivot) - pivot_depth).abs() < 1e-3);
+        // Free rotation takes the same translation and keeps the pivot in place too.
+        let mut camera = base;
+        apply(&mut camera, &changed(2, 25.0, 25.0, 1.0, 0.0), pivot, true, false);
+        let pc = camera.paint_camera(VIEW);
+        assert!((pc.project(pivot).unwrap().truncate() - pivot_screen.truncate()).length() < 0.05);
+        // A locked camera and a finished gesture ignore the inputs; other finger counts do nothing.
+        let base_cam = base;
+        let mut camera = base;
+        apply(&mut camera, &changed(2, 40.0, 30.0, 2.0, 0.5), pivot, false, true);
+        assert_eq!(camera, base_cam);
+        for phase in [TouchGesturePhase::Ended, TouchGesturePhase::Cancelled] {
+            let mut ended = changed(2, 40.0, 30.0, 2.0, 0.5);
+            ended.phase = phase;
+            let mut camera = base;
+            apply(&mut camera, &ended, pivot, false, false);
+            assert_eq!(camera, base_cam);
+        }
+        for fingers in [0, 1, 4] {
+            let mut camera = base;
+            apply(&mut camera, &changed(fingers, 40.0, 25.0, 2.0, 0.5), pivot, false, false);
+            assert_eq!(camera, base, "fingers {fingers}");
+        }
+        // Nonfinite translation and rotation deltas do nothing.
+        for (dx, dy, rotation) in [
+            (f32::NAN, 0.0, 0.0),
+            (f32::INFINITY, 0.0, 0.0),
+            (0.0, f32::NAN, 0.0),
+            (0.0, 0.0, f32::NAN),
+            (0.0, 0.0, f32::INFINITY),
+        ] {
+            let mut camera = base;
+            apply(&mut camera, &changed(2, dx, dy, 1.0, rotation), pivot, false, false);
+            assert_eq!(camera, base);
+        }
+    }
+
+    #[test]
+    fn two_finger_twist_rolls_clockwise_about_the_pivot() {
+        let base = base_camera();
+        let mut camera = base;
+        let pivot = base.target + Vec3::new(0.4, -0.3, 0.5);
+        let before = camera.paint_camera(VIEW);
+        let pivot_before = before.project(pivot).unwrap();
+        let depth = before.view_depth(pivot);
+        let point = pivot + before.right() * 0.2;
+        let v0 = before.project(point).unwrap().truncate() - pivot_before.truncate();
+        assert!(v0.x > 1.0 && v0.y.abs() < 0.05, "the test point starts right of the pivot: {v0}");
+        // Fingers twisting clockwise by a quarter turn turn the model clockwise on screen.
+        apply(&mut camera, &changed(2, 0.0, 0.0, 1.0, std::f32::consts::FRAC_PI_2), pivot, false, false);
+        let after = camera.paint_camera(VIEW);
+        let pivot_after = after.project(pivot).unwrap();
+        assert!((pivot_after.truncate() - pivot_before.truncate()).length() < 0.05, "{pivot_before} -> {pivot_after}");
+        assert!((after.view_depth(pivot) - depth).abs() < 1e-3, "the pivot keeps its depth");
+        let v1 = after.project(point).unwrap().truncate() - pivot_after.truncate();
+        assert!(v1.x.abs() < 0.2 && v1.y > 1.0, "right turns to down (clockwise): {v0} -> {v1}");
+        assert!((camera.roll - std::f32::consts::FRAC_PI_2).abs() < 1e-4, "roll {}", camera.roll);
+    }
+
+    #[test]
+    fn three_finger_drag_pans_in_the_view_plane_and_ignores_zoom_and_twist() {
+        let base = base_camera();
+        let mut camera = base;
+        let pc = base.paint_camera(VIEW);
+        let forward = pc.forward();
+        let view = base.view().inverse();
+        let right = view.x_axis.truncate();
+        let up = view.y_axis.truncate();
+        let half_height = base.distance * (base.fov_y_deg.to_radians() * 0.5).tan();
+        let units_per_px = 2.0 * half_height / HEIGHT;
+        apply(&mut camera, &changed(3, 10.0, -6.0, 2.0, 0.5), base.target, false, false);
+        let delta = camera.target - base.target;
+        let expected = -right * (10.0 * SCALE.x) * units_per_px + up * (-6.0 * SCALE.y) * units_per_px;
+        assert!((delta - expected).length() < 1e-4, "{delta} vs {expected}");
+        assert!(delta.dot(forward).abs() < 1e-4, "pan stays in the view plane: {delta}");
+        assert_eq!((camera.distance, camera.roll, camera.yaw, camera.pitch), (base.distance, base.roll, base.yaw, base.pitch));
+        // Zero translation, bad scales and nonfinite inputs do nothing.
+        let mut camera = base;
+        apply(&mut camera, &changed(3, 0.0, 0.0, 2.0, 0.5), base.target, false, false);
+        assert_eq!(camera, base);
+        for (dx, dy) in [(f32::NAN, 0.0), (f32::INFINITY, 0.0), (0.0, f32::NAN), (0.0, f32::NEG_INFINITY)] {
+            let mut camera = base;
+            apply(&mut camera, &changed(3, dx, dy, 1.0, 0.0), base.target, false, false);
+            assert_eq!(camera, base);
+        }
+        let mut camera = base;
+        apply_touch_gesture(&changed(3, 10.0, 0.0, 1.0, 0.0), &mut camera, base.target, CameraSpeed::default(), false, false, Vec2::new(f32::NAN, 1.0), HEIGHT);
+        assert_eq!(camera, base);
+        let mut camera = base;
+        apply_touch_gesture(&changed(3, 10.0, 0.0, 1.0, 0.0), &mut camera, base.target, CameraSpeed::default(), false, false, SCALE, 0.0);
+        assert_eq!(camera, base);
+    }
+}
+
+#[cfg(test)]
 mod size_tests {
     use super::physical_size;
     use subcraft_render::fit_target_size;
@@ -79,10 +250,72 @@ fn primary_or_other_pressed(ui: &Ui) -> bool {
     ui.input(|i| i.pointer.any_pressed())
 }
 
+/// Bounds on the distance factor of one touch pinch frame (protects the camera from a wild or
+/// degenerate pinch ratio).
+const TOUCH_PINCH_FACTOR_MIN: f32 = 0.1;
+const TOUCH_PINCH_FACTOR_MAX: f32 = 10.0;
+
+/// Apply one frame of a native touch gesture to the 3D orbit camera. Pure (no GPU or window):
+/// `pivot` is the world point a two-finger orbit / twist turns about, `speed` the camera-speed
+/// preference, and `pixel_scale` / `viewport_height` map three-finger screen points to pan pixels
+/// exactly like mouse panning. `gesture.rotation` is positive clockwise on screen (egui's screen
+/// y-down convention). Single-finger touches never reach here.
+pub(crate) fn apply_touch_gesture(
+    gesture: &crate::touch::TouchGesture,
+    camera: &mut crate::orbit::OrbitCamera,
+    pivot: glam::Vec3,
+    speed: crate::nav::CameraSpeed,
+    free_rotation: bool,
+    camera_locked: bool,
+    pixel_scale: Vec2,
+    viewport_height: f32,
+) {
+    use crate::touch::TouchGesturePhase;
+    if camera_locked || matches!(&gesture.phase, TouchGesturePhase::Ended | TouchGesturePhase::Cancelled) {
+        return;
+    }
+    let translation = Vec2::new(gesture.translation.x, gesture.translation.y);
+    match gesture.fingers {
+        2 => {
+            let turn = speed.orbit(translation);
+            if turn.is_finite() && turn != Vec2::ZERO {
+                if free_rotation {
+                    camera.free_orbit_around(pivot, turn.x, turn.y);
+                } else {
+                    camera.orbit_around(pivot, turn.x, turn.y);
+                }
+            }
+            if gesture.zoom.is_finite() && gesture.zoom > 0.0 && gesture.zoom != 1.0 {
+                // Spreading the fingers (zoom > 1) comes closer: scale the distance by 1 / zoom.
+                camera.zoom((1.0 / gesture.zoom).clamp(TOUCH_PINCH_FACTOR_MIN, TOUCH_PINCH_FACTOR_MAX));
+            }
+            if gesture.rotation.is_finite() && gesture.rotation != 0.0 {
+                // Touch rotation is measured with screen y down: positive turns clockwise on
+                // screen. OrbitCamera::roll_around also turns the model clockwise for positive
+                // radians, so the sign carries over.
+                let rotation = gesture.rotation.clamp(-std::f32::consts::PI, std::f32::consts::PI);
+                camera.roll_around(pivot, rotation);
+            }
+        }
+        3 => {
+            if translation != Vec2::ZERO
+                && translation.is_finite()
+                && pixel_scale.is_finite()
+                && viewport_height.is_finite()
+                && viewport_height > 1.0
+            {
+                camera.pan(translation.x * pixel_scale.x, translation.y * pixel_scale.y, viewport_height);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn show(state: &mut UiState, ui: &mut Ui) {
     crate::viewport_bar::show(ui, state);
     state.camera.orthographic = state.recovery.prefs.viewport.orthographic;
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+    state.touch.add_view(crate::touch::TouchView::View3d, rect, ui.layer_id());
     state.hovered_3d = response.hovered();
     let ppp = ui.ctx().pixels_per_point();
     let size = physical_size([rect.width(), rect.height()], ppp);
@@ -110,10 +343,53 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
     let typing = ui.ctx().egui_wants_keyboard_input();
     let stencil_edit = stencil_input(state, ui, &response, rect, mods, delta);
 
+    // ----- native touch: two-finger orbit / pinch / twist, three-finger pan ----------------------
+    // A multi-finger gesture takes over from the pointer; a single-finger touch still drives the
+    // pointer and the tools below like a mouse.
+    let touch_gesture = state.touch.gesture(crate::touch::TouchView::View3d);
+    let touch_active = state.touch.gesture_active();
+    let touch_blocking = touch_active
+        || touch_gesture.as_ref().is_some_and(|g| matches!(&g.phase, crate::touch::TouchGesturePhase::Began));
+    let touch_nav_blocked = touch_active || touch_gesture.is_some();
+    if let Some(gesture) = touch_gesture.as_ref() {
+        let orbit_around_cursor = state.recovery.prefs.orbit_around_cursor;
+        match &gesture.phase {
+            crate::touch::TouchGesturePhase::Began => {
+                state.nav_drag = None;
+                state.orbit_free = None;
+                state.fill_box = None;
+                state.shape_box = None;
+                state.parts_box = None;
+                // A Pen rectangle selection started by the first finger must not finish on the
+                // pointer release made when the gesture begins.
+                ui.data_mut(|d| d.remove::<egui::Pos2>(pen_box_id()));
+                state.orbit_pivot = if orbit_around_cursor {
+                    state.session.pick(&state.camera.paint_camera(size), to_screen(gesture.center)).map(|hit| hit.position)
+                } else {
+                    None
+                };
+            }
+            crate::touch::TouchGesturePhase::Changed => {}
+            crate::touch::TouchGesturePhase::Ended | crate::touch::TouchGesturePhase::Cancelled => {
+                state.orbit_pivot = None;
+            }
+        }
+        if matches!(&gesture.phase, crate::touch::TouchGesturePhase::Began | crate::touch::TouchGesturePhase::Changed) {
+            let (speed, free_rotation) = {
+                let prefs = &state.recovery.prefs;
+                (prefs.camera_speed, prefs.viewport.free_rotation)
+            };
+            let pivot = if orbit_around_cursor { state.orbit_pivot.unwrap_or(state.camera.target) } else { state.camera.target };
+            apply_touch_gesture(gesture, &mut state.camera, pivot, speed, free_rotation, state.camera_locked, pixel_scale, size[1] as f32);
+        }
+    }
+    // The pointer release synthesized when a touch gesture starts must not start a tool action.
+    let primary_pressed = primary_pressed && !touch_blocking;
+
     // ----- navigation: scheme from Preferences; mode changes mid-drag take over seamlessly -----
     use crate::nav::{NavDrag, NavInput, NavMode};
     let scheme = state.recovery.prefs.nav_scheme;
-    if response.hovered() && scroll != 0.0 {
+    if response.hovered() && scroll != 0.0 && !touch_nav_blocked {
         state.camera.zoom(state.recovery.prefs.camera_speed.wheel_zoom(scroll));
     }
     let alt = mods.alt && scheme.alt_navigates();
@@ -127,6 +403,9 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
     });
     if stencil_edit {
         state.nav_drag = None; // Drags belong to the stencil.
+    } else if touch_nav_blocked {
+        state.nav_drag = None;
+        state.orbit_free = None;
     } else if let Some(p) = pointer {
         let pos = Vec2::new(p.x, p.y);
         if state.nav_drag.is_none() && primary_or_other_pressed(ui) && response.hovered() {
@@ -433,7 +712,7 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
         state.parts_box = Some(p);
     }
     if let Some(start) = state.parts_box {
-        if !parts_picking || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if !parts_picking || touch_blocking || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             state.parts_box = None;
         } else if !primary_down {
             state.parts_box = None;
@@ -656,7 +935,7 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
 
     // ----- polygon fill: a click fills the element under the cursor, a drag every element in the box -----
     let fill_rect = state.fill_box.zip(pointer).map(|(a, b)| Rect::from_two_pos(a, b));
-    if state.fill_box.is_some() && (state.tool != Tool::PolygonFill || bake_mode || ui.input(|i| i.key_pressed(egui::Key::Escape))) {
+    if state.fill_box.is_some() && (state.tool != Tool::PolygonFill || bake_mode || touch_blocking || ui.input(|i| i.key_pressed(egui::Key::Escape))) {
         state.fill_box = None;
     } else if let Some(start) = state.fill_box
         && !primary_down
@@ -690,7 +969,7 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
         let (min, max) = crate::shape_tool::drag_box(a.to_vec2(), b.to_vec2(), mods.shift, mods.command || mods.ctrl);
         Rect::from_min_max(min.to_pos2(), max.to_pos2())
     });
-    if state.shape_box.is_some() && (state.tool != Tool::Shape || bake_mode || ui.input(|i| i.key_pressed(egui::Key::Escape))) {
+    if state.shape_box.is_some() && (state.tool != Tool::Shape || bake_mode || touch_blocking || ui.input(|i| i.key_pressed(egui::Key::Escape))) {
         state.shape_box = None;
     } else if state.shape_box.is_some() && !primary_down {
         state.shape_box = None;

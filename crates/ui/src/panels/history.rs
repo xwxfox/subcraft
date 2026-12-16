@@ -12,7 +12,7 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
     let mut cmds = Vec::new();
     let h = state.session.history();
     let cursor = h.cursor();
-    egui::ScrollArea::vertical().id_salt("history").auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+    crate::widgets::scroll_area().id_salt("history").auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.add_space(4.0);
         for (i, e) in h.entries().iter().enumerate() {

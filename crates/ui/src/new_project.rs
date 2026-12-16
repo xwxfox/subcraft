@@ -155,7 +155,7 @@ pub fn window(state: &mut UiState, ctx: &Context) {
             ui.set_width(640.0_f32.min((screen_width - 32.0).max(260.0)));
             ui.spacing_mut().item_spacing.y = 7.0; // this dialog is height-budgeted; keep its original rhythm
             let np = &mut state.new_project;
-            egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 210.0).max(80.0)).show(ui, |ui| {
+            crate::widgets::scroll_area().max_height((ctx.content_rect().height() - 210.0).max(80.0)).show(ui, |ui| {
                 model_section(ui, np, &mut pick_model);
                 ui.add_space(8.0);
                 project_section(ui, np);
@@ -178,7 +178,7 @@ pub fn window(state: &mut UiState, ctx: &Context) {
             });
             if let Some(error) = &np.error {
                 ui.add_space(6.0);
-                egui::ScrollArea::vertical().id_salt("np_error").max_height(48.0).auto_shrink([false, true]).show(ui, |ui| {
+                crate::widgets::scroll_area().id_salt("np_error").max_height(48.0).auto_shrink([false, true]).show(ui, |ui| {
                     ui.add(egui::Label::new(RichText::new(error).color(theme::ERROR())).wrap());
                 });
             }
@@ -287,7 +287,7 @@ fn name_list(ui: &mut Ui, id: &str, count: usize, joined: &str) {
         if text.len() <= 160 {
             ui.add(egui::Label::new(text).wrap());
         } else {
-            egui::ScrollArea::vertical().id_salt(id).max_height(64.0).auto_shrink([false, true]).show(ui, |ui| {
+            crate::widgets::scroll_area().id_salt(id).max_height(64.0).auto_shrink([false, true]).show(ui, |ui| {
                 ui.add(egui::Label::new(text).wrap());
             });
         }

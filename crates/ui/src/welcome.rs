@@ -47,7 +47,7 @@ pub fn show(state: &mut UiState, ctx: &egui::Context) -> Option<WelcomeAction> {
                 ui.add_space(14.0); ui.separator(); ui.label(RichText::new(tr("Recent files")).strong());
                 let mut remove = None;
                 if state.welcome.items.is_empty() { ui.label(RichText::new(tr("Projects and models you open or save appear here.")).small().color(theme::TEXT_FAINT())); }
-                egui::ScrollArea::vertical().id_salt("welcome-recents").max_height(160.0).min_scrolled_height(0.0).show(ui, |ui| {
+                crate::widgets::scroll_area().id_salt("welcome-recents").max_height(160.0).min_scrolled_height(0.0).show(ui, |ui| {
                     for item in &state.welcome.items {
                         ui.horizontal(|ui| {
                             let label = if item.available { item.name.clone() } else { format!("{} (missing)", item.name) };

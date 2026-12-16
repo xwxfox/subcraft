@@ -372,7 +372,7 @@ pub fn window(state: &mut UiState, ctx: &egui::Context) {
         }
         let visible = state.import.visible();
         let mut usage_change = None;
-        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+        crate::widgets::scroll_area().max_height(320.0).show(ui, |ui| {
             egui::Grid::new("import-rows").num_columns(5).spacing([10.0, 4.0]).striped(true).show(ui, |ui| {
                 ui.label("");
                 ui.label(RichText::new(tr("Usage")).color(theme::TEXT_DIM()));

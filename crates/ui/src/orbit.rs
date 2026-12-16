@@ -294,6 +294,19 @@ impl OrbitCamera {
         self.turn_about(pivot, before);
     }
 
+    /// Roll the view about `pivot` without moving the pivot on screen: the camera turns rigidly
+    /// about that point, like [`OrbitCamera::orbit_around`]. Positive `radians` turns the model
+    /// clockwise on screen (screen y points down). The roll is kept in (-pi, pi].
+    pub fn roll_around(&mut self, pivot: Vec3, radians: f32) {
+        if !radians.is_finite() || radians == 0.0 || !pivot.is_finite() {
+            return;
+        }
+        let before = glam::Mat3::from_mat4(self.view()).transpose();
+        let wrapped = (self.roll + radians).rem_euclid(std::f32::consts::TAU);
+        self.roll = if wrapped > std::f32::consts::PI { wrapped - std::f32::consts::TAU } else { wrapped };
+        self.turn_about(pivot, before);
+    }
+
     /// Set the view angles, turning about `pivot` (snapped orbit).
     pub fn set_angles_around(&mut self, pivot: Vec3, yaw: f32, pitch: f32) {
         let before = glam::Mat3::from_mat4(self.view()).transpose();
@@ -524,6 +537,43 @@ mod tests {
         s.set_angles_around(pivot, std::f32::consts::FRAC_PI_2, 0.0);
         assert!((s.paint_camera([800, 600]).project(pivot).unwrap().truncate() - at.truncate()).length() < 0.05);
         assert_eq!((s.yaw, s.pitch), (std::f32::consts::FRAC_PI_2, 0.0));
+    }
+
+    #[test]
+    fn roll_around_keeps_the_pivot_and_is_invertible() {
+        let b = Aabb { min: Vec3::splat(-1.0), max: Vec3::splat(1.0) };
+        let start = OrbitCamera::framing(&b);
+        let mut cam = start;
+        let pivot = Vec3::new(0.7, -0.4, 0.9);
+        let before = cam.paint_camera([800, 600]);
+        let at = before.project(pivot).unwrap();
+        let depth = before.view_depth(pivot);
+        let point = pivot + before.right() * 0.2;
+        let s0 = before.project(point).unwrap();
+        cam.roll_around(pivot, std::f32::consts::FRAC_PI_2);
+        let after = cam.paint_camera([800, 600]);
+        let at_after = after.project(pivot).unwrap();
+        assert!((at_after.truncate() - at.truncate()).length() < 0.05, "{at} -> {at_after}");
+        assert!((after.view_depth(pivot) - depth).abs() < 1e-3, "the distance to the pivot is kept");
+        let s1 = after.project(point).unwrap();
+        let v0 = s0.truncate() - at.truncate();
+        let v1 = s1.truncate() - at_after.truncate();
+        assert!(v0.x > 1.0 && v0.y.abs() < 0.05, "the test point starts right of the pivot: {v0}");
+        assert!(v1.x.abs() < 0.2 && v1.y > 1.0, "positive roll turns the model clockwise on screen (right -> down): {v0} -> {v1}");
+        // Turning back restores the view.
+        cam.roll_around(pivot, -std::f32::consts::FRAC_PI_2);
+        assert!(cam.roll.abs() < 1e-4 && (cam.target - start.target).length() < 1e-4);
+        assert!(cam.paint_camera([800, 600]).view_proj().abs_diff_eq(start.paint_camera([800, 600]).view_proj(), 1e-4));
+        // Nonfinite angles or pivots do nothing.
+        let fixed = cam;
+        cam.roll_around(pivot, f32::NAN);
+        cam.roll_around(pivot, f32::INFINITY);
+        cam.roll_around(Vec3::NAN, 1.0);
+        assert_eq!(cam, fixed);
+        // Huge finite twists stay finite and bounded in roll.
+        cam.roll_around(pivot, 1.0e30);
+        assert!(cam.roll.is_finite() && cam.roll.abs() <= std::f32::consts::PI + 1e-4);
+        assert!(cam.target.is_finite() && cam.view().is_finite() && cam.proj(1.5).is_finite());
     }
 
     #[test]

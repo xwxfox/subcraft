@@ -68,7 +68,7 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
     if let Some(kind) = create {
         create_preset(state, kind, now);
     }
-    let mut area = egui::ScrollArea::vertical().id_salt("brush").auto_shrink([false, false]);
+    let mut area = crate::widgets::scroll_area().id_salt("brush").auto_shrink([false, false]);
     // A Shelf click on a brush scrolls back to the selected brush's preview at the top.
     if std::mem::take(&mut state.brush_scroll_top) {
         area = area.vertical_scroll_offset(0.0);

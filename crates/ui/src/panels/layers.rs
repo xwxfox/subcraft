@@ -181,6 +181,11 @@ struct EyeSlide(bool);
 /// button held gives them the same state. True when this eye must toggle now.
 pub(crate) fn eye_slide(ui: &Ui, eye: &egui::Response, visible: bool) -> bool {
     let id = egui::Id::new("eye_slide");
+    if crate::widgets::touch_pointer(ui) {
+        // A touch drag scrolls the list; it must not sweep visibility across the eyes it passes.
+        ui.data_mut(|d| d.remove::<EyeSlide>(id));
+        return eye.clicked();
+    }
     let (pressed, down, pos) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.interact_pos()));
     let over = pos.is_some_and(|p| eye.rect.contains(p));
     if !down {
@@ -435,7 +440,7 @@ Files: {}", ex.dir().display()));
                 let mut query = ui.data(|d| d.get_temp::<String>(query_id)).unwrap_or_default();
                 ui.add(egui::TextEdit::singleline(&mut query).hint_text("Search smart materials").desired_width(190.0));
                 let found = smart_material_matches(state.library.smart_materials.iter().map(|m| m.name.as_str()), &query);
-                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                crate::widgets::scroll_area().max_height(320.0).show(ui, |ui| {
                     if found.is_empty() { ui.weak("No smart material matches"); }
                     for i in found {
                         if ui.button(&state.library.smart_materials[i].name).clicked() { add_smart = Some(i); ui.close(); }
@@ -566,7 +571,7 @@ Files: {}", ex.dir().display()));
     let rows_height = (ui.available_height() - 44.0).max(0.0);
     let preview_size = state.recovery.prefs.layer_preview_size.clamp(24, 64) as f32;
     state.layer_previews.simplified = state.recovery.prefs.simplified_layer_thumbnails;
-    egui::ScrollArea::vertical()
+    crate::widgets::scroll_area()
         .id_salt("layer_rows")
         .auto_shrink([false, false])
         .min_scrolled_height(0.0)
@@ -792,7 +797,7 @@ Files: {}", ex.dir().display()));
                 });
                 };
                 let band = if folder.is_some() { Some(FOLDER_BAND()) } else { Some(theme::ROW_BANDS()[index % 2]) };
-                crate::widgets::list_row_tinted(ui, row_selected, egui::Sense::click_and_drag(), band, row_height, tag_colors.map(|(_, tint)| tint), content)
+                crate::widgets::list_row_tinted(ui, row_selected, crate::widgets::list_row_drag_sense(ui), band, row_height, tag_colors.map(|(_, tint)| tint), content)
             }).inner;
             if let (Some(tag), Some((solid, _))) = (tag, tag_colors) {
                 ui.painter().rect_filled(tag_band(resp.rect), 0.0, solid);
@@ -1004,7 +1009,7 @@ Files: {}", ex.dir().display()));
                     });
                     if folders.is_empty() { ui.weak("No available folders"); }
                     // A big stack has many folders: scroll them so the submenu stays small and never covers this menu.
-                    egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                    crate::widgets::scroll_area().max_height(260.0).show(ui, |ui| {
                         for (folder, label) in folders {
                             if ui.button(label).clicked() { cmds.push(Command::DropLayer { texture_set: ts.id, layer: l.id, target: DropTarget::Inside(folder) }); ui.close(); }
                         }

@@ -80,7 +80,7 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
     // The part whose row is under the cursor in the list: the 2D view highlights it.
     let mut hovered_part: Option<u32> = None;
 
-    egui::ScrollArea::vertical().id_salt("props").auto_shrink([false, false]).show(ui, |ui| panel(ui, |ui| {
+    crate::widgets::scroll_area().id_salt("props").auto_shrink([false, false]).show(ui, |ui| panel(ui, |ui| {
         // Painter's instance list: the source and every instance, each a jump to that layer.
         cmds.extend(super::layers::instance_section(&state.session, ui, id));
         // Name, with the layer type as an icon.
@@ -155,13 +155,15 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
                                 part_cmds.push(Command::SetParts { layer: id, parts: Some(PartMask::for_kind(part_kind, inv)) });
                             }
                         });
-                        egui::ScrollArea::vertical().id_salt("part-list").max_height(160.0).min_scrolled_height(0.0).show(ui, |ui| {
+                        crate::widgets::scroll_area().id_salt("part-list").max_height(160.0).min_scrolled_height(0.0).show(ui, |ui| {
                             // Press a box and drag over others to give them the same state (Painter);
                             // Alt+click keeps only that row.
                             let drag_id = egui::Id::new("part-list-drag");
+                            let touch = crate::widgets::touch_pointer(ui);
                             let (down, released, alt) = ui.input(|i| (i.pointer.primary_down(), i.pointer.primary_released(), i.modifiers.alt));
                             let mut drag: Option<bool> = ui.data(|d| d.get_temp(drag_id));
-                            if !down && !released {
+                            if touch || (!down && !released) {
+                                // A touch drag scrolls this list; only a mouse sweeps across the boxes.
                                 drag = None;
                             }
                             for m in &mesh_parts {
@@ -178,7 +180,7 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
                                     }
                                     continue;
                                 }
-                                if drag.is_none() && down && r.is_pointer_button_down_on() {
+                                if !touch && drag.is_none() && down && r.is_pointer_button_down_on() {
                                     drag = Some(!was);
                                 }
                                 // While a drag runs it sets the rows; the click that ends it must not toggle back.
@@ -2651,6 +2653,28 @@ mod levels_handle_tests {
         let _ = frame(&ctx, &mut r, vec![release]);
         assert!(any, "the drag reports a change");
         assert!(r.gamma > 1.2, "midtone dragged left: gamma {} > 1 (darker)", r.gamma);
+        assert_eq!((r.in_low, r.in_high), (0.0, 1.0), "only the midtone moved");
+    }
+
+    #[test]
+    fn touch_drag_moves_the_levels_midtone_handle() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let mut r = LevelsRange::default();
+        let (_, _, origin) = frame(&ctx, &mut r, Vec::new());
+        let mid = origin + egui::vec2(160.0, 20.0);
+        let to = origin + egui::vec2(80.0, 20.0);
+        let touch = |phase, pos| egui::Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(1), phase, pos, force: None };
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let _ = frame(&ctx, &mut r, vec![touch(egui::TouchPhase::Start, mid), egui::Event::PointerMoved(mid), button(mid, true)]);
+        let mut any = false;
+        for i in 1..=6 {
+            let p = mid + (to - mid) * (i as f32 / 6.0);
+            any |= frame(&ctx, &mut r, vec![touch(egui::TouchPhase::Move, p), egui::Event::PointerMoved(p)]).0;
+        }
+        let _ = frame(&ctx, &mut r, vec![touch(egui::TouchPhase::End, to), button(to, false), egui::Event::PointerGone]);
+        assert!(any, "the touch drag reports a change");
+        assert!(r.gamma > 1.2, "midtone dragged left by touch: gamma {} > 1", r.gamma);
         assert_eq!((r.in_low, r.in_high), (0.0, 1.0), "only the midtone moved");
     }
 }

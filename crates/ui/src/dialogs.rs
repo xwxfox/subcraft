@@ -404,7 +404,7 @@ pub fn export_window(state: &mut UiState, ctx: &egui::Context, now: f64) {
         // The tab scrolls in what is left of the window above the button row (divider, spacing
         // and a 28 px button row: about 50 px, 64 with margin).
         let max_h = (ui.available_height() - 64.0).max(120.0);
-        egui::ScrollArea::vertical().id_salt(("export_tab", state.export.tab as u8)).max_height(max_h).show(ui, |ui| match state.export.tab {
+        crate::widgets::scroll_area().id_salt(("export_tab", state.export.tab as u8)).max_height(max_h).show(ui, |ui| match state.export.tab {
             ExportTab::Settings => settings_tab(ui, state, &lib, &sets, &mut preset_status, now),
             ExportTab::OutputTemplates => {
                 let ex = &mut state.export;
@@ -551,7 +551,7 @@ fn export_log(ui: &mut egui::Ui, log: &[ExportLogLine]) {
         ui.label(dim(tr("Nothing exported yet in this session. Press Export to write the checked maps.")));
         return;
     }
-    egui::ScrollArea::vertical().id_salt("export_log").max_height(380.0).show(ui, |ui| {
+    crate::widgets::scroll_area().id_salt("export_log").max_height(380.0).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         let mut current: Option<&str> = None;
         for line in log.iter().filter(|l| l.set.is_some()) {
@@ -877,7 +877,7 @@ fn export_map_list(ui: &mut egui::Ui, state: &mut UiState, settings: &ExportSett
         });
     });
     egui::Frame::new().fill(theme::FIELD()).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
-        egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+        crate::widgets::scroll_area().max_height(220.0).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             let mut current: Option<&str> = None;
             for f in choices {
@@ -1406,7 +1406,7 @@ pub fn bake_mode(state: &mut UiState, ui: &mut egui::Ui, now: f64) {
     let mut quick = None;
     let side = || egui::Frame::new().fill(theme::BG_1()).inner_margin(egui::Margin::same(8));
     egui::Panel::left("bake_left").default_size(300.0).size_range(240.0..=420.0).frame(side()).show(ui, |ui| {
-        egui::ScrollArea::vertical().id_salt("bake_left_scroll").auto_shrink([false, false]).show(ui, |ui| {
+        crate::widgets::scroll_area().id_salt("bake_left_scroll").auto_shrink([false, false]).show(ui, |ui| {
             ui.add_enabled_ui(!busy, |ui| {
                 bake_set_list(ui, &mut state.bake, &frame, &mut select_set);
                 ui.add_space(10.0);
@@ -1423,7 +1423,7 @@ pub fn bake_mode(state: &mut UiState, ui: &mut egui::Ui, now: f64) {
     });
     egui::Panel::right("bake_right").default_size(380.0).size_range(300.0..=520.0).frame(side()).show(ui, |ui| {
         panel_title(ui, tr("Common settings"));
-        egui::ScrollArea::vertical().id_salt("bake_scroll").auto_shrink([false, false]).show(ui, |ui| {
+        crate::widgets::scroll_area().id_salt("bake_scroll").auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             ui.add_enabled_ui(!busy, |ui| common_settings(ui, &mut state.bake, &frame, &mut bake_match, &mut placement));
         });
@@ -2442,7 +2442,7 @@ fn bake_log_panel(ui: &mut egui::Ui, b: &mut BakeUi, f: &BakeFrame) {
     let warning = |ui: &mut egui::Ui, text: &str| {
         ui.add(egui::Label::new(RichText::new(format!("{}  {text}", icons::WARNING)).color(theme::WARNING())).wrap());
     };
-    egui::ScrollArea::vertical().id_salt("bake_log_tab").auto_shrink([false, false]).show(ui, |ui| match b.log_tab {
+    crate::widgets::scroll_area().id_salt("bake_log_tab").auto_shrink([false, false]).show(ui, |ui| match b.log_tab {
         BakeLogTab::Process => {
             if let Some(job) = &b.job {
                 ui.label(dim(&job.stage()));
@@ -2505,7 +2505,7 @@ fn bake_log_section(ui: &mut egui::Ui, lines: &[subcraft_app::BakeLogLine]) {
         if ui.small_button(tr("Copy log")).on_hover_text(tr("Copies the whole log as plain text")).clicked() {
             ui.ctx().copy_text(subcraft_app::bake_log_text(lines));
         }
-        egui::ScrollArea::vertical().id_salt("bake_log_scroll").max_height(160.0).auto_shrink([false, true]).show(ui, |ui| {
+        crate::widgets::scroll_area().id_salt("bake_log_scroll").max_height(160.0).auto_shrink([false, true]).show(ui, |ui| {
             for line in lines {
                 let text = RichText::new(line.plain()).monospace().size(11.0);
                 let text = match line.level {

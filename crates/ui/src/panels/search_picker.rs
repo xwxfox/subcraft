@@ -31,7 +31,7 @@ pub fn picker<T: Clone>(ui: &mut Ui, id_salt: &str, current: &str, hint: &str, i
             field.request_focus();
         }
         let found = filter(&query, items);
-        egui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| {
+        crate::widgets::scroll_area().max_height(520.0).show(ui, |ui| {
             if found.is_empty() {
                 ui.weak("Nothing matches");
             }

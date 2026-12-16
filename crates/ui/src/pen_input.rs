@@ -14,6 +14,10 @@ use egui::{Event, Modifiers, PointerButton, Pos2, TouchId, TouchPhase};
 pub struct PenInputFixer {
     /// Contact currently driving the pointer.
     active: Option<TouchId>,
+    /// Latest position of the active contact (for releasing a lost-End press at its old spot).
+    active_pos: Option<Pos2>,
+    /// Whether the active contact is a plain touch (no force), not a pen.
+    active_plain_touch: bool,
     /// Primary button state as seen in the (fixed) event stream.
     primary_down: bool,
     /// Number of events this layer synthesized (for the diagnostics log).
@@ -40,16 +44,42 @@ impl PenInputFixer {
                 Event::Touch { id, phase, pos, force, .. } => match phase {
                     TouchPhase::Start => {
                         let has_press = rest().any(|e| is_primary(e, true));
-                        if !has_press && !self.primary_down {
-                            self.press(&mut out, *pos);
-                        }
-                        // A new pen contact (it reports force) replaces one whose End was lost; a second
-                        // finger does not take the pointer away.
-                        if self.active.is_none() || (!has_press && force.is_some()) {
+                        // A plain touch (force None) whose End never arrived would leave the old
+                        // contact active and swallow every later touch. Release its press at the
+                        // old spot, close the pointer, then let the new contact take over.
+                        if self.active.is_some() && self.active_plain_touch {
+                            if self.primary_down && !rest().any(|e| is_primary(e, false)) {
+                                let old_pos = self.active_pos.unwrap_or(*pos);
+                                out.push(Event::PointerButton { pos: old_pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+                                self.primary_down = false;
+                                self.synthesized += 1;
+                                if !rest().any(|e| matches!(e, Event::PointerGone)) {
+                                    out.push(Event::PointerGone);
+                                }
+                            }
                             self.active = Some(*id);
+                            self.active_pos = Some(*pos);
+                            self.active_plain_touch = force.is_none();
+                            if !has_press && !self.primary_down {
+                                self.press(&mut out, *pos);
+                            }
+                        } else {
+                            if !has_press && !self.primary_down {
+                                self.press(&mut out, *pos);
+                            }
+                            // A new pen contact (it reports force) replaces one whose End was lost; a second
+                            // finger does not take the pointer away.
+                            if self.active.is_none() || (!has_press && force.is_some()) {
+                                self.active = Some(*id);
+                                self.active_pos = Some(*pos);
+                                self.active_plain_touch = force.is_none();
+                            } else if self.active == Some(*id) {
+                                self.active_pos = Some(*pos);
+                            }
                         }
                     }
                     TouchPhase::Move if self.active == Some(*id) => {
+                        self.active_pos = Some(*pos);
                         if !rest().any(|e| matches!(e, Event::PointerMoved(_))) {
                             out.push(Event::PointerMoved(*pos));
                             self.synthesized += 1;
@@ -60,6 +90,8 @@ impl PenInputFixer {
                     }
                     TouchPhase::End | TouchPhase::Cancel if self.active == Some(*id) => {
                         self.active = None;
+                        self.active_pos = None;
+                        self.active_plain_touch = false;
                         if self.primary_down && !rest().any(|e| is_primary(e, false)) {
                             out.push(Event::PointerButton { pos: *pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
                             self.primary_down = false;
@@ -195,6 +227,58 @@ mod tests {
         let mut ev = vec![finger(TouchPhase::Start), finger(TouchPhase::End)];
         f.fix(&mut ev);
         assert_eq!(presses(&ev) + releases(&ev), 0, "only the first contact drives the pointer");
+    }
+
+    fn plain_touch(id: u64, phase: TouchPhase, x: f32) -> Event {
+        Event::Touch { device_id: TouchDeviceId(0), id: TouchId(id), phase, pos: pos2(x, 5.0), force: None }
+    }
+
+    #[test]
+    fn plain_touch_lost_end_is_recovered_by_the_next_start() {
+        let mut f = PenInputFixer::default();
+        let mut ev = vec![plain_touch(1, TouchPhase::Start, 2.0)];
+        f.fix(&mut ev);
+        assert_eq!(presses(&ev), 1);
+        assert_eq!(releases(&ev), 0);
+
+        // Contact 1 never reported End; contact 2 must release it at its old position, close the
+        // pointer, then press at the new position.
+        let mut ev = vec![plain_touch(2, TouchPhase::Start, 9.0)];
+        f.fix(&mut ev);
+        assert_eq!(presses(&ev), 1);
+        assert_eq!(releases(&ev), 1);
+        let release_index = ev.iter().position(|e| is_primary(e, false)).expect("old press released");
+        assert!(matches!(&ev[release_index], Event::PointerButton { pos, .. } if *pos == pos2(2.0, 5.0)), "{ev:?}");
+        assert!(matches!(ev.get(release_index + 1), Some(Event::PointerGone)), "{ev:?}");
+        assert!(ev[release_index + 1..].iter().any(|e| matches!(e, Event::PointerMoved(p) if *p == pos2(9.0, 5.0))), "{ev:?}");
+        assert!(ev[release_index + 1..].iter().any(|e| is_primary(e, true)), "new press comes after the old release: {ev:?}");
+
+        let mut ev = vec![plain_touch(2, TouchPhase::Move, 10.0)];
+        f.fix(&mut ev);
+        assert!(ev.contains(&Event::PointerMoved(pos2(10.0, 5.0))));
+        assert_eq!(presses(&ev) + releases(&ev), 0);
+
+        let mut ev = vec![plain_touch(2, TouchPhase::End, 10.0)];
+        f.fix(&mut ev);
+        assert_eq!(releases(&ev), 1);
+        assert!(ev.contains(&Event::PointerGone));
+        assert!(matches!(&ev[1], Event::PointerButton { pos, pressed: false, .. } if *pos == pos2(10.0, 5.0)), "{ev:?}");
+    }
+
+    #[test]
+    fn reused_plain_touch_id_recovers_without_a_stuck_press() {
+        let mut f = PenInputFixer::default();
+        let mut ev = vec![plain_touch(1, TouchPhase::Start, 2.0)];
+        f.fix(&mut ev);
+        let mut ev = vec![plain_touch(1, TouchPhase::Start, 8.0)];
+        f.fix(&mut ev);
+        assert_eq!(presses(&ev), 1);
+        assert_eq!(releases(&ev), 1);
+        assert!(ev.contains(&Event::PointerGone));
+        let mut ev = vec![plain_touch(1, TouchPhase::End, 8.0)];
+        f.fix(&mut ev);
+        assert_eq!(releases(&ev), 1);
+        assert!(ev.contains(&Event::PointerGone));
     }
 
     #[test]

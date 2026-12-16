@@ -30,6 +30,16 @@ pub const FIXED_GESTURES: &[(&str, &str)] = &[
     ("Scroll the panel under the pointer (tablet scroll)", "Ctrl+Alt+LMB drag over a panel"),
 ];
 
+/// Touchscreen gestures for the 3D and 2D views and the rest of the interface.
+pub const TOUCH_GESTURES: &[(&str, &str)] = &[
+    ("3D view: 1 finger", "paint / use the active tool"),
+    ("3D view: 2 fingers", "pinch zoom, drag orbit, twist roll"),
+    ("3D view: 3 fingers", "drag pan"),
+    ("2D view: 1 finger", "paint / use the active tool"),
+    ("2D view: 2 fingers", "pinch zoom, drag pan, twist rotate"),
+    ("Panels, dialogs, lists", "tap, drag controls and sliders, drag to scroll"),
+];
+
 /// Case-insensitive match of every word of `query` against `haystack`.
 pub fn matches(query: &str, haystack: &str) -> bool {
     let hay = haystack.to_lowercase();
@@ -82,7 +92,7 @@ pub fn show(state: &mut UiState, ctx: &Context) {
         ui.add_space(6.0);
         let key = |t: String| RichText::new(t).monospace().color(theme::ACCENT());
         let dim = |t: &str| RichText::new(t.to_string()).color(theme::TEXT_DIM());
-        egui::ScrollArea::vertical().auto_shrink([false, true]).max_height(ui.available_height().min(520.0)).show(ui, |ui| {
+        crate::widgets::scroll_area().auto_shrink([false, true]).max_height(ui.available_height().min(520.0)).show(ui, |ui| {
             ui.label(RichText::new("Keys").font(theme::font_strong(12.5)));
             egui::Grid::new("shortcuts").num_columns(4).spacing([24.0, 6.0]).striped(true).show(ui, |ui| {
                 ui.label(RichText::new("Action").small().color(theme::TEXT_FAINT()));
@@ -109,6 +119,18 @@ pub fn show(state: &mut UiState, ctx: &Context) {
                 let extra = FIXED_GESTURES.iter().copied();
                 let camera_extra = [("Pan (alternative)", "Ctrl+Alt+LMB drag")];
                 for (what, how) in nav_help.into_iter().chain(extra).chain(camera_extra) {
+                    if !matches(&query, &format!("{what} {how}")) {
+                        continue;
+                    }
+                    ui.label(dim(what));
+                    ui.label(key(how.to_string()));
+                    ui.end_row();
+                }
+            });
+            ui.add_space(10.0);
+            ui.label(RichText::new("Touch gestures").font(theme::font_strong(12.5)));
+            egui::Grid::new("shortcut_touch").num_columns(2).spacing([24.0, 6.0]).striped(true).show(ui, |ui| {
+                for (what, how) in TOUCH_GESTURES.iter().copied() {
                     if !matches(&query, &format!("{what} {how}")) {
                         continue;
                     }
@@ -161,5 +183,14 @@ mod tests {
     fn painter_keys_lists_documented_keys() {
         assert_eq!(painter_keys(subcraft_app::Action::PolygonFillTool), "4");
         assert_eq!(painter_keys(subcraft_app::Action::PenTool), "-");
+    }
+
+    #[test]
+    fn touch_gesture_help_names_both_views_and_the_interface() {
+        let text = TOUCH_GESTURES.iter().map(|(what, how)| format!("{what}: {how}")).collect::<Vec<_>>().join("\n");
+        for want in ["3D view: 2 fingers", "pinch zoom, drag orbit, twist roll", "3D view: 3 fingers", "2D view: 2 fingers", "twist rotate", "drag to scroll"] {
+            assert!(text.contains(want), "{want} missing from {text}");
+        }
+        assert!(matches("3 fingers", &format!("{} {}", TOUCH_GESTURES[2].0, TOUCH_GESTURES[2].1)));
     }
 }

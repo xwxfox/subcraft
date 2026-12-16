@@ -55,7 +55,7 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
         ui.label(RichText::new(tr("Right-click a part to texture it. I isolates, H hides the part under the cursor.")).small().color(theme::TEXT_FAINT()));
         let parts = state.session.parts(state.parts_kind);
         let mut request = None;
-        egui::ScrollArea::vertical().id_salt("model-parts-list").max_height(230.0).min_scrolled_height(0.0).show(ui, |ui| {
+        crate::widgets::scroll_area().id_salt("model-parts-list").max_height(230.0).min_scrolled_height(0.0).show(ui, |ui| {
             if parts.is_empty() { ui.label(tr("No imported object names. Try connected pieces or UV islands.")); }
             ui.spacing_mut().item_spacing.y = 1.0;
             for (index, part) in parts.into_iter().enumerate() {

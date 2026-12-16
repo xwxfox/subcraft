@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use x11rb::connection::{Connection, RequestConnection as _};
-use x11rb::protocol::xinput::{self, ConnectionExt as _, DeviceClassData, Fp3232, XIEventMask};
+use x11rb::protocol::xinput::{self, ConnectionExt as _, DeviceClassData, Fp3232, XIDeviceInfo, XIEventMask};
 use x11rb::protocol::xproto::ConnectionExt as _;
 use x11rb::protocol::Event;
 
@@ -14,6 +14,13 @@ use super::{PressureAxis, Queue, RawKind, X11Pen};
 
 fn fp(v: Fp3232) -> f64 {
     v.integral as f64 + v.frac as f64 / 4_294_967_296.0
+}
+
+/// Touchscreens and touchpads expose an Abs Pressure valuator too, but winit already delivers
+/// their fingers as touch events. Feeding them to the pen pressure path would synthesize a
+/// tablet touch for every finger contact, duplicating and stealing real multi-touch input.
+fn is_touch_device(info: &XIDeviceInfo) -> bool {
+    info.classes.iter().any(|c| matches!(&c.data, DeviceClassData::Touch(_) | DeviceClassData::Gesture(_)))
 }
 
 pub(super) fn start(queue: Queue, ctx: egui::Context) -> Result<(), String> {
@@ -27,20 +34,29 @@ pub(super) fn start(queue: Queue, ctx: egui::Context) -> Result<(), String> {
     let devices = conn.xinput_xi_query_device(xinput::Device::ALL).map_err(|e| err(&e))?.reply().map_err(|e| err(&e))?;
     let mut axes = HashMap::new();
     let mut names = Vec::new();
+    let mut ignored_touch = Vec::new();
     for info in &devices.infos {
+        let touch = is_touch_device(info);
         for class in &info.classes {
             if let DeviceClassData::Valuator(v) = &class.data {
                 let label = conn.get_atom_name(v.label).ok().and_then(|c| c.reply().ok()).map(|r| r.name).unwrap_or_default();
                 if label == b"Abs Pressure" {
-                    axes.insert(info.deviceid, PressureAxis { number: v.number, min: fp(v.min), max: fp(v.max) });
-                    names.push(String::from_utf8_lossy(&info.name).into_owned());
+                    if touch {
+                        ignored_touch.push(String::from_utf8_lossy(&info.name).into_owned());
+                    } else {
+                        axes.insert(info.deviceid, PressureAxis { number: v.number, min: fp(v.min), max: fp(v.max) });
+                        names.push(String::from_utf8_lossy(&info.name).into_owned());
+                    }
                 }
             }
         }
     }
+    if !ignored_touch.is_empty() {
+        log::info!(target: "subcraft::input", "X11 tablet pressure ignores touch device(s) with a pressure axis (winit handles their fingers): {}", ignored_touch.join(", "));
+    }
     let mut pen = X11Pen::new(axes);
     if !pen.has_devices() {
-        return Err("no X input device with a pressure axis".into());
+        return Err("no pen X input device with a pressure axis (touch devices are handled by winit)".into());
     }
     let root = conn.setup().roots[screen].root;
     let mask = XIEventMask::RAW_MOTION | XIEventMask::RAW_BUTTON_PRESS | XIEventMask::RAW_BUTTON_RELEASE;
@@ -79,4 +95,43 @@ pub(super) fn start(queue: Queue, ctx: egui::Context) -> Result<(), String> {
         })
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use x11rb::protocol::xinput::{
+        DeviceClass, DeviceClassDataGesture, DeviceClassDataTouch, DeviceClassDataValuator, DeviceType,
+        TouchMode, ValuatorMode,
+    };
+
+    fn info(classes: Vec<DeviceClassData>) -> XIDeviceInfo {
+        XIDeviceInfo {
+            deviceid: 12,
+            type_: DeviceType::SLAVE_POINTER,
+            attachment: 3,
+            enabled: true,
+            name: b"device".to_vec(),
+            classes: classes.into_iter().map(|data| DeviceClass { len: 0, sourceid: 12, data }).collect(),
+        }
+    }
+
+    #[test]
+    fn touch_devices_are_not_pen_pressure_devices() {
+        let touch = DeviceClassData::Touch(DeviceClassDataTouch { mode: TouchMode::DIRECT, num_touches: 10 });
+        let gesture = DeviceClassData::Gesture(DeviceClassDataGesture { num_touches: 2 });
+        let pen = DeviceClassData::Valuator(DeviceClassDataValuator {
+            number: 2,
+            label: 0,
+            min: Fp3232 { integral: 0, frac: 0 },
+            max: Fp3232 { integral: 2048, frac: 0 },
+            value: Fp3232 { integral: 0, frac: 0 },
+            resolution: 1,
+            mode: ValuatorMode::ABSOLUTE,
+        });
+        assert!(is_touch_device(&info(vec![touch])));
+        assert!(is_touch_device(&info(vec![gesture])));
+        assert!(!is_touch_device(&info(vec![pen])), "a pen tablet keeps its pressure valuator");
+        assert!(!is_touch_device(&info(vec![])));
+    }
 }

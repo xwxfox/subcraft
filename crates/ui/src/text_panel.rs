@@ -108,7 +108,7 @@ fn controls(ui: &mut Ui, d: &mut TextDecal, text_ui: &mut TextUi, embedded: &[(s
             if let Some(list) = &text_ui.system {
                 ui.add(egui::TextEdit::singleline(&mut text_ui.filter).hint_text("Search installed fonts"));
                 let needle = text_ui.filter.to_lowercase();
-                egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                crate::widgets::scroll_area().max_height(220.0).show(ui, |ui| {
                     for info in list.iter().filter(|i| needle.is_empty() || i.family.to_lowercase().contains(&needle)).take(400) {
                         let f = FontRef::System { family: info.family.clone(), bold: info.bold, italic: info.italic };
                         let label = font_label(&f, embedded);

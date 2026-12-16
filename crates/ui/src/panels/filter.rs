@@ -32,7 +32,7 @@ pub fn picker(ui: &mut Ui, current: &str, usable: impl Fn(&Filter) -> bool) -> O
         let field = ui.add(egui::TextEdit::singleline(&mut query).id(query_id.with("field")).hint_text("Search filters").desired_width(190.0));
         if button.clicked() { field.request_focus(); }
         let found = search(&query, &usable);
-        egui::ScrollArea::vertical().max_height(560.0).show(ui, |ui| {
+        crate::widgets::scroll_area().max_height(560.0).show(ui, |ui| {
             // Gradient Dynamic reads an image, so it is not in `Filter::ALL`: it starts without one.
             let dynamic = Filter::gradient_dynamic();
             let offer_dynamic = usable(&dynamic) && query.split_whitespace().all(|w| dynamic.label().to_lowercase().contains(&w.to_lowercase()));

@@ -285,6 +285,8 @@ pub struct UiState {
     pub pen_pressure: f32,
     /// Pen / touch contact to primary-button mapping applied to raw input.
     pub pen_input: crate::pen_input::PenInputFixer,
+    /// Native touchscreen gestures over the 3D / 2D views and touch pointer arbitration.
+    pub touch: crate::touch::TouchInput,
     /// Native pen tablet input (Wayland tablet protocol / X11 pressure; Linux only).
     pub tablet: crate::tablet::Tablet,
     /// The painting tool the Eyedropper was chosen from: one pick goes back to it (issue #619).
@@ -650,6 +652,7 @@ impl UiState {
             last_stroke_camera: None,
             pen_pressure: 1.0,
             pen_input: Default::default(),
+            touch: Default::default(),
             tablet: Default::default(),
             uv_edges: HashMap::new(),
             uv_density: HashMap::new(),

@@ -106,7 +106,7 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
         ui.add_space(8.0);
         ui.label(RichText::new(tr("No messages")).color(TEXT_FAINT()));
     }
-    egui::ScrollArea::vertical().id_salt("log_rows").auto_shrink([false, false]).stick_to_bottom(true).show_rows(ui, 18.0, shown.len(), |ui, rows| {
+    crate::widgets::scroll_area().id_salt("log_rows").auto_shrink([false, false]).stick_to_bottom(true).show_rows(ui, 18.0, shown.len(), |ui, rows| {
         ui.spacing_mut().item_spacing.y = 0.0;
         for i in rows {
             let e = shown[i];

@@ -106,7 +106,7 @@ fn add_menu(ui: &mut Ui, layer: &Layer, m: &MaterialControls) -> Option<Material
         let list = exposable(layer);
         let mut i = 0;
         let mut any = false;
-        egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+        crate::widgets::scroll_area().max_height(420.0).show(ui, |ui| {
             while i < list.len() {
                 let (first, mut end) = (&list[i], i + 1);
                 while end < list.len() && list[end].layer == first.layer && list[end].effect == first.effect {
@@ -250,7 +250,7 @@ fn edit_row(ui: &mut Ui, layer: LayerId, m: &MaterialControls, p: &Param, target
         ui.horizontal(|ui| {
             ui.add_space(12.0);
             ui.menu_button(tr("Also drive..."), |ui| {
-                egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                crate::widgets::scroll_area().max_height(420.0).show(ui, |ui| {
                     let mut i = 0;
                     while i < free.len() {
                         let (first, mut end) = (free[i], i + 1);

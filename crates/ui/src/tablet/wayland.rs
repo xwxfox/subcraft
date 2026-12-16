@@ -139,20 +139,31 @@ impl State {
             _ => return,
         };
         self.mapper.handle(mapped, &mut self.out);
-        if mapped == ToolEvent::Frame && !self.out.is_empty() {
-            if self.log {
-                let t = self.mapper.tilt();
-                log::info!(target: "subcraft::input", "tablet frame: {} event(s), tilt ({:.0},{:.0})", self.out.len(), t[0], t[1]);
-            }
-            self.queue.lock().unwrap_or_else(|e| e.into_inner()).append(&mut self.out);
-            self.ctx.request_repaint();
+        if mapped == ToolEvent::Frame {
+            self.flush();
         }
+    }
+
+    fn flush(&mut self) {
+        if self.out.is_empty() {
+            return;
+        }
+        if self.log {
+            let t = self.mapper.tilt();
+            log::info!(target: "subcraft::input", "tablet frame: {} event(s), tilt ({:.0},{:.0})", self.out.len(), t[0], t[1]);
+        }
+        self.queue.lock().unwrap_or_else(|e| e.into_inner()).append(&mut self.out);
+        self.ctx.request_repaint();
     }
 }
 
 impl Dispatch<ZwpTabletToolV2, ()> for State {
     fn event(state: &mut Self, tool: &ZwpTabletToolV2, event: zwp_tablet_tool_v2::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         if let zwp_tablet_tool_v2::Event::Removed = event {
+            // The compositor can remove a tool while it is in contact (unplug / seat removed),
+            // with no Up or ProximityOut: end the stroke so the touch and pointer are released.
+            state.mapper.release(&mut state.out);
+            state.flush();
             tool.destroy();
             return;
         }

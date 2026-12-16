@@ -62,7 +62,7 @@ pub fn list(state: &mut UiState, ui: &mut Ui) {
     list_header(state, ui, &mut cmds);
     let mut shader_ops = Vec::new();
     let mut hovered = None;
-    egui::ScrollArea::vertical().id_salt("texture_set_list").auto_shrink([false, false]).show(ui, |ui| {
+    crate::widgets::scroll_area().id_salt("texture_set_list").auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(4.0);
         set_rows(state, ui, &mut cmds, &mut shader_ops, &mut hovered);
     });
@@ -274,7 +274,7 @@ pub fn settings(state: &mut UiState, ui: &mut Ui) {
             }
         });
     });
-    egui::ScrollArea::vertical().id_salt("tss").auto_shrink([false, false]).show(ui, |ui| {
+    crate::widgets::scroll_area().id_salt("tss").auto_shrink([false, false]).show(ui, |ui| {
         egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             if jump == Some(0) { ui.scroll_to_cursor(Some(egui::Align::TOP)); }
@@ -511,7 +511,7 @@ fn channels(state: &mut UiState, ui: &mut Ui, cmds: &mut Vec<Command>) {
         egui::Window::new("Add channels").open(&mut open).collapsible(false).resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ui.ctx(), |ui| {
-                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                crate::widgets::scroll_area().max_height(360.0).show(ui, |ui| {
                     for (title, kinds) in add_menu_groups(&present) {
                         if kinds.is_empty() { continue; }
                         ui.label(RichText::new(title).small().color(TEXT_FAINT()));

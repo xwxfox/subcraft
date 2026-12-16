@@ -197,7 +197,7 @@ fn dim(text: &str) -> RichText {
 /// status message.
 pub fn template_list(ui: &mut Ui, presets: &mut ExportPresets, key: &mut String, ed: &mut PresetEditor) -> Option<String> {
     let mut action: Option<(String, RowAction)> = None;
-    egui::ScrollArea::vertical().id_salt("template_list").auto_shrink([false, true]).show(ui, |ui| {
+    crate::widgets::scroll_area().id_salt("template_list").auto_shrink([false, true]).show(ui, |ui| {
         ui.label(caption("Built-in (read-only)"));
         for p in presets.builtin() {
             template_row(ui, p, key, &mut action);
@@ -405,7 +405,7 @@ pub fn preset_editor(ui: &mut Ui, presets: &mut ExportPresets, key: &str, ed: &m
             ui.set_width(220.0);
             ui.label(caption(&format!("Output maps ({})", draft.maps.len())));
             egui::Frame::new().fill(theme::FIELD()).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
-                egui::ScrollArea::vertical().id_salt("preset_maps").max_height(300.0).show(ui, |ui| {
+                crate::widgets::scroll_area().id_salt("preset_maps").max_height(300.0).show(ui, |ui| {
                     ui.set_min_width(212.0);
                     for (i, m) in draft.maps.iter().enumerate() {
                         let text = RichText::new(format!("{}  ·  {}", m.suffix, m.format.label()));
@@ -464,7 +464,7 @@ pub fn preset_editor(ui: &mut Ui, presets: &mut ExportPresets, key: &str, ed: &m
             ui.separator();
             ui.vertical(|ui| {
                 ui.set_width(170.0);
-                egui::ScrollArea::vertical().id_salt("preset_sources").max_height(420.0).show(ui, source_lists);
+                crate::widgets::scroll_area().id_salt("preset_sources").max_height(420.0).show(ui, source_lists);
             });
         }
     });

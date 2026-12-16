@@ -10,7 +10,8 @@ use subcraft_mesh::topology;
 use subcraft_paint::StrokeMode;
 use subcraft_render::{PreviewSource, wgpu_api as wgpu};
 
-use crate::state::{Tool, UiState};
+use crate::state::{Tool, UiState, UvView};
+use crate::touch::{TouchGesture, TouchGesturePhase, TouchView};
 
 /// The export crate's name for what the 2D view shows.
 pub fn export_view(s: PreviewSource) -> subcraft_export::View2d {
@@ -118,6 +119,36 @@ pub fn zoom_about(zoom: f32, offset: egui::Vec2, anchor: egui::Vec2, factor: f32
     let next = (zoom * factor).clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end());
     let ratio = next / zoom;
     (next, anchor - (anchor - offset) * ratio)
+}
+
+/// Apply one frame of the native touch gesture to the 2D view: pinch zoom, twist rotation and
+/// two-finger pan, in that order, each keeping the texture point under the gesture's centre
+/// anchored under the fingers. The deltas are incremental, so a change of finger count with no
+/// movement leaves the view alone. Non-finite fields are ignored. A clockwise twist (positive
+/// `rotation`, like [`Frame::turn`]) adds to the view's rotation; Shift snaps it to quarter turns,
+/// as with Alt+drag.
+pub fn apply_touch_gesture(uv: &mut UvView, rect: Rect, gesture: &TouchGesture, shift: bool) {
+    if !rect.is_finite() || !gesture.center.is_finite() {
+        return;
+    }
+    let anchor = gesture.center - rect.center();
+    if gesture.zoom.is_finite() && gesture.zoom > 0.0 && gesture.zoom != 1.0 {
+        (uv.zoom, uv.offset) = zoom_about(uv.zoom, uv.offset, anchor, gesture.zoom);
+    }
+    if gesture.rotation.is_finite() && gesture.rotation != 0.0 {
+        let raw = uv.rotation_raw + gesture.rotation;
+        if raw.is_finite() {
+            uv.rotation_raw = raw;
+            let next = if shift { snap_quarter(raw) } else { raw };
+            (uv.rotation, uv.offset) = rotate_about(uv.rotation, uv.offset, anchor, next);
+        }
+    }
+    if gesture.translation.is_finite() {
+        let offset = uv.offset + gesture.translation;
+        if offset.is_finite() {
+            uv.offset = offset;
+        }
+    }
 }
 
 /// What the 2D view shows when the 3D view's display changes with C / Shift+C / M / B / Shift+B:
@@ -303,17 +334,33 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
     });
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     state.panel_scroll.add_view(rect, ui.layer_id());
+    state.touch.add_view(TouchView::View2d, rect, ui.layer_id());
     state.hovered_2d = response.hovered();
     let (alt, mods, delta) = ui.input(|i| (i.modifiers.alt, i.modifiers, i.pointer.delta()));
+    let touch_gesture = state.touch.gesture(TouchView::View2d);
+    // A multi-finger gesture takes the pointer over: clear pending drag boxes and end a
+    // single-finger stroke before the tools see the pointer release the touch layer makes.
+    let touch_blocking = state.touch.gesture_active()
+        || touch_gesture.as_ref().is_some_and(|g| matches!(&g.phase, TouchGesturePhase::Began | TouchGesturePhase::Changed));
+    if touch_blocking {
+        state.uv.fill_box = None;
+        state.uv.shape_box = None;
+        state.uv.parts_box = None;
+        state.uv_edit.box_start = None;
+        if state.uv.painting {
+            state.session.end_stroke();
+            state.uv.painting = false;
+        }
+    }
     // The wheel zooms on the texture point under the cursor; Alt+RMB drag zooms on the point
     // where the drag began (Painter's 2D view zoom).
-    if response.hovered() {
+    if response.hovered() && !touch_blocking {
         let scroll = ui.input(|i| i.smooth_scroll_delta.y);
         if scroll != 0.0 && let Some(cursor) = response.hover_pos() {
             (state.uv.zoom, state.uv.offset) = zoom_about(state.uv.zoom, state.uv.offset, cursor - rect.center(), state.recovery.prefs.camera_speed.wheel_magnify_2d(scroll));
         }
     }
-    let zoom_drag = alt && !mods.command && !mods.ctrl && response.dragged_by(egui::PointerButton::Secondary);
+    let zoom_drag = !touch_blocking && alt && !mods.command && !mods.ctrl && response.dragged_by(egui::PointerButton::Secondary);
     if zoom_drag {
         let anchor = ui.input(|i| i.pointer.press_origin()).unwrap_or(rect.center());
         (state.uv.zoom, state.uv.offset) = zoom_about(state.uv.zoom, state.uv.offset, anchor - rect.center(), ((delta.x - delta.y) * 0.01).exp());
@@ -331,11 +378,11 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
     let uv_editing = state.uv_edit.picking();
     let clicks = paints || picking || uv_editing || matches!(state.tool, Tool::Pen | Tool::Eyedropper | Tool::Shape);
     // Right-click (no drag): the Properties popup at the cursor.
-    if response.secondary_clicked() && !stencil_edit && crate::view_props::opens(state, mods) && let Some(p) = response.interact_pointer_pos() {
+    if !touch_blocking && response.secondary_clicked() && !stencil_edit && crate::view_props::opens(state, mods) && let Some(p) = response.interact_pointer_pos() {
         crate::view_props::open(state, p, crate::view_props::View::View2d);
     }
     let ctrl = mods.command || mods.ctrl;
-    let lmb_nav = !stencil_edit && response.dragged_by(egui::PointerButton::Primary) && !state.uv.painting && !lmb_adjust;
+    let lmb_nav = !touch_blocking && !stencil_edit && response.dragged_by(egui::PointerButton::Primary) && !state.uv.painting && !lmb_adjust;
     if lmb_nav && alt && !ctrl {
         // Alt+LMB turns the texture about the point where the drag began; Shift snaps it to
         // quarter turns (Painter's 2D view).
@@ -344,11 +391,16 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
         let next = if mods.shift { snap_quarter(state.uv.rotation_raw) } else { state.uv.rotation_raw };
         (state.uv.rotation, state.uv.offset) = rotate_about(state.uv.rotation, state.uv.offset, pivot - rect.center(), next);
     } else {
-        state.uv.rotation_raw = state.uv.rotation;
+        if !touch_blocking {
+            state.uv.rotation_raw = state.uv.rotation;
+        }
         // MMB and Ctrl+Alt+LMB pan; so does a plain LMB drag with a tool that does not use it.
-        if !stencil_edit && (response.dragged_by(egui::PointerButton::Middle) || (lmb_nav && ((alt && ctrl) || !clicks))) {
+        if !touch_blocking && !stencil_edit && (response.dragged_by(egui::PointerButton::Middle) || (lmb_nav && ((alt && ctrl) || !clicks))) {
             state.uv.offset += response.drag_delta();
         }
+    }
+    if let Some(gesture) = &touch_gesture {
+        apply_touch_gesture(&mut state.uv, rect, gesture, mods.shift);
     }
     if let Some((center, extent)) = state.uv.frame.take() {
         let (zoom, offset) = uv_frame(rect.width().min(rect.height()) * 0.95, center, extent);
@@ -366,12 +418,20 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
         viewport,
         rotation: frame.rotation,
     };
-    crate::pen::uv_input(state, ui, &response, frame);
+    if touch_blocking {
+        crate::pen::touch_cancel(state, ui);
+        crate::uv_gizmo::cancel(state, ui);
+    }
+    if !touch_blocking {
+        crate::pen::uv_input(state, ui, &response, frame);
+    }
     // The UV frame manipulator of a fill layer in UV projection takes presses on its handles.
-    let uv_grab = !picking && !uv_editing && !stencil_edit && crate::uv_gizmo::input(state, ui, &response, frame);
+    let uv_grab = !touch_blocking && !picking && !uv_editing && !stencil_edit && crate::uv_gizmo::input(state, ui, &response, frame);
     // Picking parts for a geometry mask owns the clicks; otherwise the ID eyedropper, then tools.
-    let id_eyedropper = !picking && !uv_editing && id_pick_input(state, ui, &response, frame, ts_id);
-    if uv_editing {
+    let id_eyedropper = !touch_blocking && !picking && !uv_editing && id_pick_input(state, ui, &response, frame, ts_id);
+    if touch_blocking {
+        // The touch gesture owns the pointer this frame.
+    } else if uv_editing {
         crate::uv_edit::input(state, ui, &response, frame);
     } else if picking {
         // A layer without a geometry mask gets one by UV island when it is picked here.
@@ -1129,6 +1189,163 @@ mod rotation_tests {
     }
 }
 
+
+#[cfg(test)]
+mod touch_tests {
+    use super::*;
+    use crate::touch::{TouchGesture, TouchGesturePhase};
+
+    fn uv_view() -> UvView {
+        UvView {
+            zoom: 1.0,
+            offset: egui::Vec2::ZERO,
+            rotation: 0.0,
+            rotation_raw: 0.0,
+            source: PreviewSource::Channel(ChannelKind::BaseColor),
+            texture: None,
+            painting: false,
+            last_point: None,
+            fill_box: None,
+            parts_box: None,
+            shape_box: None,
+            frame: None,
+            material: false,
+            material_image: None,
+        }
+    }
+
+    fn gesture(center: Pos2, translation: egui::Vec2, zoom: f32, rotation: f32, fingers: usize, phase: TouchGesturePhase) -> TouchGesture {
+        TouchGesture { center, translation, zoom, rotation, fingers, phase }
+    }
+
+    /// The texture position under screen point `p` for `uv`, matching the frame built in `show`.
+    fn texture_at(uv: &UvView, rect: Rect, p: Pos2) -> Vec2 {
+        let side = rect.width().min(rect.height()) * 0.95 * uv.zoom;
+        let img = Rect::from_center_size(rect.center() + uv.offset, egui::vec2(side, side));
+        Frame { rect: img, rotation: uv.rotation }.to_uv(p)
+    }
+
+    #[test]
+    fn pinch_keeps_the_texture_point_under_the_fingers() {
+        let rect = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let mut uv = uv_view();
+        uv.offset = egui::vec2(35.0, -20.0);
+        uv.rotation = 0.4;
+        uv.rotation_raw = 0.4;
+        let center = rect.center() + egui::vec2(120.0, -55.0);
+        let before = texture_at(&uv, rect, center);
+        let g = gesture(center, egui::Vec2::ZERO, 1.5, 0.0, 2, TouchGesturePhase::Changed);
+        apply_touch_gesture(&mut uv, rect, &g, false);
+        assert!((uv.zoom - 1.5).abs() < 1e-5);
+        assert_eq!(uv.rotation, 0.4);
+        let after = texture_at(&uv, rect, center);
+        assert!((before - after).length() < 1e-4, "anchor moved: {before:?} -> {after:?}");
+    }
+
+    #[test]
+    fn pan_shifts_the_view_and_zero_deltas_do_not_jump() {
+        let rect = Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(640.0, 480.0));
+        let mut uv = uv_view();
+        uv.zoom = 2.0;
+        uv.rotation = 0.25;
+        uv.rotation_raw = 0.25;
+        uv.offset = egui::vec2(-15.0, 30.0);
+        let before = (uv.zoom, uv.offset, uv.rotation, uv.rotation_raw);
+        // Began and a third finger, both with zero deltas: the view must not move.
+        for (fingers, phase) in [(2, TouchGesturePhase::Began), (3, TouchGesturePhase::Changed)] {
+            let g = gesture(rect.center() + egui::vec2(40.0, 10.0), egui::Vec2::ZERO, 1.0, 0.0, fingers, phase);
+            apply_touch_gesture(&mut uv, rect, &g, false);
+        }
+        assert_eq!((uv.zoom, uv.offset, uv.rotation, uv.rotation_raw), before);
+        let g = gesture(rect.center(), egui::vec2(35.0, -17.0), 1.0, 0.0, 2, TouchGesturePhase::Changed);
+        apply_touch_gesture(&mut uv, rect, &g, false);
+        assert_eq!(uv.offset, egui::vec2(20.0, 13.0));
+        assert_eq!((uv.zoom, uv.rotation, uv.rotation_raw), (2.0, 0.25, 0.25));
+    }
+
+    #[test]
+    fn clockwise_twist_turns_about_the_fingers_and_keeps_the_anchor() {
+        let rect = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(700.0, 500.0));
+        let mut uv = uv_view();
+        uv.offset = egui::vec2(-22.0, 14.0);
+        uv.rotation = 0.1;
+        uv.rotation_raw = 0.1;
+        let center = rect.center() + egui::vec2(-80.0, 45.0);
+        let before = texture_at(&uv, rect, center);
+        let delta = 0.35;
+        let g = gesture(center, egui::Vec2::ZERO, 1.0, delta, 2, TouchGesturePhase::Changed);
+        apply_touch_gesture(&mut uv, rect, &g, false);
+        assert!((uv.rotation - (0.1 + delta)).abs() < 1e-5, "clockwise twist increases rotation");
+        assert!((uv.rotation_raw - (0.1 + delta)).abs() < 1e-5);
+        let after = texture_at(&uv, rect, center);
+        assert!((before - after).length() < 1e-4, "anchor moved: {before:?} -> {after:?}");
+    }
+
+    #[test]
+    fn shift_snaps_a_twist_to_quarter_turns_around_the_fingers() {
+        let rect = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(700.0, 500.0));
+        let mut uv = uv_view();
+        let center = rect.center() + egui::vec2(60.0, 30.0);
+        let before = texture_at(&uv, rect, center);
+        let g = gesture(center, egui::Vec2::ZERO, 1.0, 1.2, 2, TouchGesturePhase::Changed);
+        apply_touch_gesture(&mut uv, rect, &g, true);
+        assert_eq!(uv.rotation, snap_quarter(1.2));
+        assert!((uv.rotation_raw - 1.2).abs() < 1e-6);
+        let after = texture_at(&uv, rect, center);
+        assert!((before - after).length() < 1e-4, "anchor moved: {before:?} -> {after:?}");
+    }
+
+    #[test]
+    fn combined_zoom_twist_and_pan_keeps_the_centroid_under_the_fingers() {
+        let rect = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let mut uv = uv_view();
+        let center = rect.center() + egui::vec2(100.0, -40.0);
+        let before = texture_at(&uv, rect, center);
+        let translation = egui::vec2(28.0, -12.0);
+        let g = gesture(center, translation, 1.4, 0.3, 2, TouchGesturePhase::Changed);
+        apply_touch_gesture(&mut uv, rect, &g, false);
+        assert!(uv.zoom.is_finite() && uv.offset.is_finite() && uv.rotation.is_finite() && uv.rotation_raw.is_finite());
+        assert!((uv.zoom - 1.4).abs() < 1e-5);
+        assert!((uv.rotation - 0.3).abs() < 1e-5);
+        let after = texture_at(&uv, rect, center + translation);
+        assert!((before - after).length() < 1e-4, "the texture under the centroid moved with it: {before:?} -> {after:?}");
+    }
+
+    #[test]
+    fn pinch_zoom_clamps_at_the_view_limits_and_keeps_the_anchor() {
+        let rect = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let mut uv = uv_view();
+        uv.zoom = 19.0;
+        let center = rect.center() + egui::vec2(30.0, 20.0);
+        let before = texture_at(&uv, rect, center);
+        apply_touch_gesture(&mut uv, rect, &gesture(center, egui::Vec2::ZERO, 2.0, 0.0, 2, TouchGesturePhase::Changed), false);
+        assert_eq!(uv.zoom, 20.0);
+        let after = texture_at(&uv, rect, center);
+        assert!((before - after).length() < 1e-4, "clamped zoom still keeps the anchor");
+        uv.zoom = 0.25;
+        apply_touch_gesture(&mut uv, rect, &gesture(center, egui::Vec2::ZERO, 0.1, 0.0, 2, TouchGesturePhase::Changed), false);
+        assert_eq!(uv.zoom, 0.2);
+    }
+
+    #[test]
+    fn non_finite_gesture_fields_are_ignored() {
+        let rect = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let mut uv = uv_view();
+        uv.offset = egui::vec2(5.0, -3.0);
+        let before = (uv.zoom, uv.offset, uv.rotation, uv.rotation_raw);
+        let center = rect.center();
+        for g in [
+            gesture(center, egui::vec2(f32::NAN, 0.0), f32::NAN, f32::NAN, 2, TouchGesturePhase::Changed),
+            gesture(center, egui::vec2(0.0, f32::INFINITY), 0.0, f32::INFINITY, 2, TouchGesturePhase::Changed),
+        ] {
+            apply_touch_gesture(&mut uv, rect, &g, false);
+            assert_eq!((uv.zoom, uv.offset, uv.rotation, uv.rotation_raw), before);
+        }
+        let g = gesture(Pos2::new(f32::NAN, 0.0), egui::vec2(10.0, 10.0), 2.0, 0.2, 2, TouchGesturePhase::Changed);
+        apply_touch_gesture(&mut uv, rect, &g, false);
+        assert_eq!((uv.zoom, uv.offset, uv.rotation, uv.rotation_raw), before, "a non-finite centre ignores the frame");
+    }
+}
 
 #[cfg(test)]
 mod material_texture_tests {

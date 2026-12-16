@@ -321,8 +321,21 @@ pub fn finish_frame(state: &mut UiState, ctx: &egui::Context, now: f64) {
     }
 }
 
+/// A multi-finger touch gesture takes over: commit any pen drag like a pointer release and drop
+/// a pending Alt+click delete.
+pub fn touch_cancel(state: &mut UiState, ui: &Ui) {
+    ui.data_mut(|d| d.remove::<(subcraft_core::AnchorId, egui::Pos2)>(egui::Id::new("pen_uv_alt_press")));
+    if state.pen.is_editing() && let Err(e) = state.pen.release(&state.session) {
+        state.set_status(format!("Pen: {e}"), ui.input(|i| i.time));
+    }
+}
+
 pub fn uv_input(state: &mut UiState, ui: &Ui, response: &egui::Response, image: crate::panels::uv_view::Frame) {
     if state.tool != Tool::Pen || ui.ctx().egui_wants_keyboard_input() { return; }
+    if state.touch.gesture_active() {
+        touch_cancel(state, ui);
+        return;
+    }
     let (pointer, pressed, down, alt, separate) = ui.input(|i| (i.pointer.interact_pos(), i.pointer.primary_pressed(), i.pointer.primary_down(), i.modifiers.alt, i.modifiers.shift));
     let Some(pointer) = pointer else { return; };
     let map = |uv: Vec2| Some(image.to_px(uv));

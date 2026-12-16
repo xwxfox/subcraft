@@ -9,9 +9,10 @@
 //! drag becomes wheel events in points while egui's pointer stays where the press was, so the area
 //! that was under it keeps scrolling. The 3D and 2D views keep Ctrl+Alt+LMB and MMB as their pan: they
 //! register their rectangle and layer every frame ([`PanelScroll::add_view`]) and a press on them
-//! is left alone.
+//! is left alone. Plain touch drags are left to egui's `ScrollArea` drag-to-scroll, which
+//! [`filter`](PanelScroll::filter) keeps its hands off even when a keyboard modifier is held.
 
-use egui::{Event, LayerId, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, TouchPhase};
+use egui::{Event, LayerId, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, TouchDeviceId, TouchId, TouchPhase};
 
 /// Pointer travel (points) that turns a held Ctrl+Alt press into a scroll.
 pub const DRAG_START: f32 = 4.0;
@@ -21,6 +22,9 @@ pub struct PanelScroll {
     phase: Phase,
     /// Views drawn in the previous frame: their rectangle and layer.
     views: Vec<(Rect, LayerId)>,
+    /// Finger contacts currently down. A press while one is down belongs to the touch screen,
+    /// not the pen scroll gesture (pen / tablet contacts still use Ctrl+Alt drag or MMB).
+    touches: Vec<(TouchDeviceId, TouchId)>,
     /// Views drawn so far in this frame.
     next_views: Vec<(Rect, LayerId)>,
 }
@@ -61,9 +65,32 @@ impl PanelScroll {
     pub fn filter(&mut self, events: &mut Vec<Event>, layer_at: &dyn Fn(Pos2) -> Option<LayerId>) {
         let mut out = Vec::with_capacity(events.len());
         for event in events.drain(..) {
+            // Track contacts across frames: a contact press is never the pen scroll gesture,
+            // whatever keyboard modifiers are held, even if its pointer events land a frame later.
+            match &event {
+                Event::Touch { device_id, id, phase, force: None, .. }
+                    if *device_id != crate::tablet::TABLET_DEVICE =>
+                {
+                    let key = (*device_id, *id);
+                    match phase {
+                        TouchPhase::Start | TouchPhase::Move => {
+                            if !self.touches.contains(&key) {
+                                self.touches.push(key);
+                            }
+                        }
+                        TouchPhase::End | TouchPhase::Cancel => {
+                            self.touches.retain(|t| *t != key);
+                        }
+                    }
+                }
+                Event::WindowFocused(false) => self.touches.clear(),
+                _ => {}
+            }
+            let touching = !self.touches.is_empty();
             match (self.phase, &event) {
                 (Phase::Idle, Event::PointerButton { pos, button, pressed: true, modifiers })
-                    if ((*button == PointerButton::Primary && modifiers.command && modifiers.alt) || *button == PointerButton::Middle)
+                    if !touching
+                        && ((*button == PointerButton::Primary && modifiers.command && modifiers.alt) || *button == PointerButton::Middle)
                         && !self.on_view(*pos, layer_at) =>
                 {
                     self.phase = Phase::Held { press: *pos, button: *button, modifiers: *modifiers, now: *pos };
@@ -249,4 +276,89 @@ mod tests {
         assert!(!s.is_scrolling());
         assert_eq!(run(&mut s, vec![Event::PointerMoved(pos2(0.0, 60.0))]), vec![Event::PointerMoved(pos2(0.0, 60.0))]);
     }
+
+    fn touch(id: u64, phase: TouchPhase, pos: Pos2) -> Event {
+        Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(id), phase, pos, force: None }
+    }
+
+    #[test]
+    fn plain_single_and_two_finger_touch_drags_are_left_untouched() {
+        let mut s = PanelScroll::default();
+        let drag = vec![
+            touch(1, TouchPhase::Start, pos2(10.0, 100.0)),
+            press(pos2(10.0, 100.0), Modifiers::NONE),
+            touch(1, TouchPhase::Move, pos2(10.0, 80.0)),
+            Event::PointerMoved(pos2(10.0, 80.0)),
+            touch(1, TouchPhase::End, pos2(10.0, 80.0)),
+            release(pos2(10.0, 80.0)),
+            Event::PointerGone,
+        ];
+        assert_eq!(run(&mut s, drag.clone()), drag, "plain touch passes through to egui's ScrollArea");
+        assert!(!s.is_scrolling());
+        // A second finger on the panel does not turn into a wheel scroll or get swallowed.
+        let two = vec![
+            touch(1, TouchPhase::Start, pos2(10.0, 100.0)),
+            press(pos2(10.0, 100.0), Modifiers::NONE),
+            touch(2, TouchPhase::Start, pos2(40.0, 100.0)),
+            touch(2, TouchPhase::Move, pos2(50.0, 90.0)),
+            touch(1, TouchPhase::Move, pos2(10.0, 80.0)),
+            Event::PointerMoved(pos2(10.0, 80.0)),
+            touch(2, TouchPhase::End, pos2(50.0, 90.0)),
+            touch(1, TouchPhase::End, pos2(10.0, 80.0)),
+            release(pos2(10.0, 80.0)),
+        ];
+        assert_eq!(run(&mut s, two.clone()), two);
+        assert!(!s.is_scrolling());
+    }
+
+    #[test]
+    fn a_touch_press_is_not_taken_for_a_ctrl_alt_pen_scroll_whatever_keys_are_held() {
+        // Keyboard modifiers left down while touching must not turn a finger/slider drag into
+        // wheel scrolling or hold the press back from a widget.
+        let mut s = PanelScroll::default();
+        let events = vec![
+            touch(1, TouchPhase::Start, pos2(10.0, 100.0)),
+            Event::PointerMoved(pos2(10.0, 100.0)),
+            press(pos2(10.0, 100.0), CTRL_ALT),
+            touch(1, TouchPhase::Move, pos2(10.0, 80.0)),
+            Event::PointerMoved(pos2(10.0, 80.0)),
+            touch(1, TouchPhase::End, pos2(10.0, 80.0)),
+            release(pos2(10.0, 80.0)),
+        ];
+        assert_eq!(run(&mut s, events.clone()), events);
+        assert!(!s.is_scrolling());
+        // Even when the touch event arrived in an earlier raw batch than its pointer press.
+        let mut s = PanelScroll::default();
+        let start = vec![touch(1, TouchPhase::Start, pos2(10.0, 100.0))];
+        assert_eq!(run(&mut s, start.clone()), start);
+        let press_after = vec![Event::PointerMoved(pos2(10.0, 100.0)), press(pos2(10.0, 100.0), CTRL_ALT)];
+        assert_eq!(run(&mut s, press_after.clone()), press_after);
+        assert!(!s.is_scrolling());
+    }
+    #[test]
+    fn a_pen_tablet_contact_still_uses_ctrl_alt_panel_scroll() {
+        // Pen tablet input is delivered as Touch events too (TABLET_DEVICE / pressure). It must
+        // keep the existing Ctrl+Alt or middle-drag panel scroll; only finger touch is handed to
+        // the touch screen path.
+        let mut s = PanelScroll::default();
+        let pen = |phase, pos| Event::Touch {
+            device_id: crate::tablet::TABLET_DEVICE,
+            id: TouchId(0x7065_6e),
+            phase,
+            pos,
+            force: Some(0.5),
+        };
+        let events = vec![
+            pen(TouchPhase::Start, pos2(10.0, 100.0)),
+            press(pos2(10.0, 100.0), CTRL_ALT),
+            Event::PointerMoved(pos2(10.0, 80.0)),
+            pen(TouchPhase::Move, pos2(10.0, 80.0)),
+            pen(TouchPhase::End, pos2(10.0, 80.0)),
+            release(pos2(10.0, 80.0)),
+        ];
+        let out = run(&mut s, events);
+        assert_eq!(wheels(&out), vec![vec2(0.0, -20.0)], "pen Ctrl+Alt drag still scrolls the panel");
+        assert!(!s.is_scrolling());
+    }
+
 }

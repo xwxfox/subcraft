@@ -167,7 +167,7 @@ pub fn import_report_window(state: &mut UiState, ctx: &egui::Context) {
     }
     let mut open = true;
     egui::Window::new("Smart material import").open(&mut open).default_width(520.0).show(ctx, |ui| {
-        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+        crate::widgets::scroll_area().max_height(320.0).show(ui, |ui| {
             for line in &state.import_report {
                 ui.add(egui::Label::new(line).wrap());
             }

@@ -106,7 +106,7 @@ pub fn window(state: &mut UiState, ctx: &Context, now: f64) {
             let w = &mut state.mesh_map_import;
             ui.add(egui::Label::new(RichText::new("Already-baked maps go straight into the texture sets' mesh-map slots: no re-bake. The map is recognised from the file-name suffix (_normal, _ao, _curvature, _id…), the texture set from its name and UDIM number in the file name.").color(TEXT_DIM())).wrap());
             ui.add_space(6.0);
-            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| file_table(ui, "mm_import", &mut w.files, &set_names));
+            crate::widgets::scroll_area().max_height(320.0).show(ui, |ui| file_table(ui, "mm_import", &mut w.files, &set_names));
             ui.add_space(6.0);
             ui.checkbox(&mut w.derive_curvature, "Derive curvature from imported normal maps (when no curvature map is given)");
             ui.add_space(6.0);
@@ -152,7 +152,7 @@ pub fn new_project_section(ui: &mut Ui, files: &mut Vec<MeshMapFile>, derive: &m
             return;
         }
         ui.add_space(4.0);
-        egui::ScrollArea::vertical().id_salt("np_maps").max_height(150.0).show(ui, |ui| file_table(ui, "np_mesh_maps", files, set_names));
+        crate::widgets::scroll_area().id_salt("np_maps").max_height(150.0).show(ui, |ui| file_table(ui, "np_mesh_maps", files, set_names));
         ui.checkbox(derive, "Derive curvature from imported normal maps (when no curvature map is given)");
         let n = ready_count(files);
         ui.label(RichText::new(format!("{n} of {} file(s) will go into the new texture sets.", files.len())).color(TEXT_DIM()));

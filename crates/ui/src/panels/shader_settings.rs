@@ -19,7 +19,7 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
         .filter(|t| state.session.shader_instance_of(t.id).id == instance.id)
         .map(|t| t.name.clone())
         .collect();
-    egui::ScrollArea::vertical().id_salt("shader_settings").auto_shrink([false, false]).show(ui, |ui| {
+    crate::widgets::scroll_area().id_salt("shader_settings").auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(4.0);
         egui::Grid::new("shader_settings_head").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
             ui.label(tr("Instance name"));

@@ -82,7 +82,7 @@ pub fn window(state: &mut UiState, ctx: &egui::Context) -> Option<Pending> {
         if list.is_empty() {
             ui.label(tr("No earlier versions yet."));
         }
-        egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+        crate::widgets::scroll_area().max_height(360.0).show(ui, |ui| {
             egui::Grid::new("versions").num_columns(4).spacing([14.0, 6.0]).striped(true).show(ui, |ui| {
                 for v in list {
                     ui.label(versions::describe_age(v.saved, now)).on_hover_text(versions::utc_date(v.saved));

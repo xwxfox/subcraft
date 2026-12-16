@@ -274,7 +274,7 @@ fn mini_browser(state: &mut UiState, ui: &mut Ui, current: &str) -> Option<usize
     let needle = query.trim().to_lowercase();
     let mut chosen = None;
     let mut shown = 0;
-    egui::ScrollArea::vertical().id_salt("alpha-slot-browser").max_height(236.0).show(ui, |ui| {
+    crate::widgets::scroll_area().id_salt("alpha-slot-browser").max_height(236.0).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
             for (i, a) in state.library.alphas.iter().enumerate() {

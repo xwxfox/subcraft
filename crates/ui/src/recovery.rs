@@ -429,7 +429,7 @@ pub fn preferences_window(state: &mut UiState, ctx: &egui::Context) {
     crate::widgets::window(ctx, RichText::new(tr("Settings")).font(theme::font_strong(14.0))).id(egui::Id::new("settings_window")).open(&mut open).collapsible(false).resizable(false).default_height(620.0).show(ctx, |ui| {
         settings_tabs(ui, &mut tab);
         ui.set_width(380.0);
-        egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 140.0).max(200.0)).show(ui, |ui| {
+        crate::widgets::scroll_area().max_height((ctx.content_rect().height() - 140.0).max(200.0)).show(ui, |ui| {
         ui.label(RichText::new(tr("Interface")).font(theme::font_strong(12.5)));
         ui.horizontal(|ui| {
             ui.label(tr("Language"));

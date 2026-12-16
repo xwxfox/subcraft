@@ -11,8 +11,12 @@
 //! * Wayland: binds `zwp_tablet_manager_v2` on winit's own `wl_display` (see `wayland.rs`). Once a
 //!   client has a tablet seat the compositor sends the pen as tablet events instead of pointer
 //!   events, so this backend produces hover, press/release, stylus buttons and pressure.
-//! * X11 / XWayland: winit already delivers clicks; a second X connection listens to XInput2 raw
-//!   events and adds the pen's "Abs Pressure" valuator (see `x11.rs`).
+//! * X11 / XWayland: winit already delivers clicks and touch; a second X connection listens to
+//!   XInput2 raw events and adds the pen's "Abs Pressure" valuator (see `x11.rs`). Touchscreens
+//!   and touchpads with a pressure axis are skipped there so their fingers stay winit touch events.
+//!
+//! On Wayland a touchscreen is always `wl_touch` (winit), never a tablet tool; this module does
+//! not bind or emulate fingers.
 //!
 //! Both run on a background thread that queues events here and asks egui for a repaint; the
 //! queue is drained in `raw_input_hook`. Without the protocol / extension (or with
@@ -85,6 +89,8 @@ impl Tablet {
         if std::mem::replace(&mut self.started, true) {
             return;
         }
+        #[cfg(target_os = "linux")]
+        log_touch_path(frame);
         if std::env::var_os("SUBCRAFT_TABLET").is_some_and(|v| v == "0") {
             log::info!(target: "subcraft::input", "native tablet input disabled (SUBCRAFT_TABLET=0)");
             return;
@@ -132,9 +138,7 @@ impl Tablet {
 
     /// Move the queued tablet events into this frame's input.
     pub fn drain_into(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        if cfg!(windows) && self.api == TabletApi::Wintab {
-            drop_ink_pressure(&mut raw.events);
-        }
+        filter_wintab_ink_pressure(&mut raw.events, self.api);
         if let Some(p) = raw.events.iter().rev().find_map(|e| match e {
             Event::PointerMoved(p) => Some(*p),
             _ => None,
@@ -170,6 +174,20 @@ impl Tablet {
 
 #[cfg(target_os = "linux")]
 type Stop = Option<Box<dyn FnOnce() + Send>>;
+
+/// Log which touchscreen path this window uses and what to try if touch does not arrive.
+#[cfg(target_os = "linux")]
+fn log_touch_path(frame: &eframe::Frame) {
+    use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+    let Ok(display) = frame.display_handle() else { return };
+    let path = match display.as_raw() {
+        RawDisplayHandle::Wayland(_) => crate::linux_backend::TouchPath::WaylandWlTouch,
+        RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_) if crate::linux_backend::on_wayland() => crate::linux_backend::TouchPath::XWaylandXInput2,
+        RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_) => crate::linux_backend::TouchPath::X11XInput2,
+        _ => return,
+    };
+    log::info!(target: "subcraft::input", "{}", crate::linux_backend::describe_touch(path));
+}
 
 #[cfg(target_os = "linux")]
 fn start_linux(frame: &eframe::Frame, ctx: &egui::Context, queue: Queue) -> Result<Stop, String> {
@@ -213,10 +231,26 @@ pub fn finish_events(queued: Vec<Event>, zoom: f32, modifiers: Modifiers, pointe
         .collect()
 }
 
+#[cfg(windows)]
+fn filter_wintab_ink_pressure(events: &mut Vec<Event>, api: TabletApi) {
+    if api == TabletApi::Wintab {
+        drop_ink_pressure(events, windows::is_ink_pen_pointer);
+        windows::clear_ink_pen_ended();
+    }
+}
+
+#[cfg(not(windows))]
+fn filter_wintab_ink_pressure(_events: &mut Vec<Event>, _api: TabletApi) {}
+
 /// Wintab only (Settings): drop the pressure winit read from Windows Ink pen messages, so the
 /// Wintab touches are the only pressure. The pointer events egui-winit made from them stay.
-pub fn drop_ink_pressure(events: &mut Vec<Event>) {
-    events.retain(|e| !matches!(e, Event::Touch { device_id, force: Some(_), .. } if *device_id != TABLET_DEVICE));
+/// Only touches from pen pointers (`is_ink_pen`) are dropped: finger touches also carry
+/// pressure through WM_POINTER and must stay for taps and multi-touch gestures.
+pub fn drop_ink_pressure(events: &mut Vec<Event>, is_ink_pen: impl Fn(TouchId) -> bool) {
+    events.retain(|e| match e {
+        Event::Touch { device_id, id, force: Some(_), .. } if *device_id != TABLET_DEVICE => !is_ink_pen(*id),
+        _ => true,
+    });
 }
 
 fn pen_touch(phase: TouchPhase, pos: Pos2, pressure: f32) -> Event {
@@ -284,6 +318,13 @@ impl Default for ToolMapper {
 }
 
 impl ToolMapper {
+    /// Release any contact and hide the pointer, e.g. when the compositor removes the tool
+    /// (unplugged tablet / seat gone) without sending `Up` or `ProximityOut`.
+    pub fn release(&mut self, out: &mut Vec<Event>) {
+        self.handle(ToolEvent::ProximityOut, out);
+        self.handle(ToolEvent::Frame, out);
+    }
+
     /// Last tilt in degrees (x, y).
     pub fn tilt(&self) -> [f32; 2] {
         self.tilt
@@ -589,16 +630,40 @@ mod tests {
     }
 
     #[test]
-    fn wintab_only_drops_ink_pressure_but_keeps_its_clicks() {
+    fn wintab_only_drops_ink_pen_pressure_but_keeps_clicks_and_fingers() {
         let ink = Event::Touch { device_id: TouchDeviceId(7), id: TouchId(1), phase: TouchPhase::Move, pos: pos2(1.0, 1.0), force: Some(0.2) };
+        let finger = Event::Touch { device_id: TouchDeviceId(7), id: TouchId(3), phase: TouchPhase::Move, pos: pos2(2.0, 2.0), force: Some(0.6) };
         let no_force = Event::Touch { device_id: TouchDeviceId(7), id: TouchId(2), phase: TouchPhase::Move, pos: pos2(1.0, 1.0), force: None };
         let wintab = pen_touch(TouchPhase::Move, pos2(f32::NAN, f32::NAN), 0.8);
         let press = Event::PointerButton { pos: pos2(1.0, 1.0), button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE };
-        let mut events = vec![ink, press.clone(), no_force.clone(), wintab.clone()];
-        drop_ink_pressure(&mut events);
-        assert_eq!(events.len(), 3);
-        assert!(events.contains(&press) && events.contains(&no_force));
-        assert!(matches!(events[2], Event::Touch { device_id: TABLET_DEVICE, force: Some(f), .. } if f == 0.8));
+        let mut events = vec![ink, press.clone(), finger.clone(), no_force.clone(), wintab.clone()];
+        drop_ink_pressure(&mut events, |id| id == TouchId(1));
+        assert_eq!(events.len(), 4);
+        assert!(events.contains(&press) && events.contains(&finger) && events.contains(&no_force), "finger pressure and clicks stay");
+        assert!(matches!(events[3], Event::Touch { device_id: TABLET_DEVICE, force: Some(f), .. } if f == 0.8));
+    }
+
+    #[test]
+    fn removed_tool_releases_a_contact_and_the_pointer() {
+        use ToolEvent::*;
+        let mut m = ToolMapper::default();
+        run(&mut m, &[ProximityIn { on_window: true }, Motion { x: 2.0, y: 3.0 }, Down, Pressure(0.4), Frame]);
+        let mut out = Vec::new();
+        m.release(&mut out);
+        assert_eq!(touches(&out), vec![(TouchPhase::End, 0.4)]);
+        assert_eq!(buttons(&out), vec![(PointerButton::Primary, false)]);
+        assert_eq!(out.last(), Some(&Event::PointerGone));
+        assert!(run(&mut m, &[Motion { x: 9.0, y: 9.0 }, Down, Frame]).is_empty(), "a removed tool no longer emits");
+        let mut hover = ToolMapper::default();
+        run(&mut hover, &[ProximityIn { on_window: true }, Motion { x: 1.0, y: 1.0 }, Frame]);
+        let mut out = Vec::new();
+        hover.release(&mut out);
+        assert_eq!(out, vec![Event::PointerGone], "hovering removal only hides the pointer");
+        let mut other = ToolMapper::default();
+        run(&mut other, &[ProximityIn { on_window: false }, Down, Frame]);
+        let mut out = Vec::new();
+        other.release(&mut out);
+        assert!(out.is_empty(), "another surface was ignored");
     }
 
     #[test]
