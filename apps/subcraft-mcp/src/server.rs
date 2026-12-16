@@ -46,6 +46,15 @@ impl Server {
         Self { session: None, library: None, library_notes: Vec::new(), gpu: None, gpu_error: None }
     }
 
+    /// Drop the open project, library and GPU device. Called when the stdio transport shuts down
+    /// so wgpu releases its device and VRAM before the process exits.
+    pub fn shutdown(&mut self) {
+        self.gpu = None;
+        self.session = None;
+        self.library = None;
+        self.library_notes.clear();
+    }
+
     /// Run one tool. Errors and panics become an `isError` result the agent can read.
     pub fn call(&mut self, name: &str, args: Value) -> Value {
         let map = match args {

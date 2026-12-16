@@ -106,6 +106,50 @@ fn every_malformed_line_gets_an_error_reply() {
     assert_eq!(pong["result"], json!({}), "{pong}");
 }
 
+/// The stdio loop stops cleanly on stdin EOF, a broken stdout pipe, and an unexpected-EOF read
+/// error instead of spinning or keeping a project/GPU alive.
+#[test]
+fn stdio_loop_treats_eof_and_broken_pipe_as_clean_shutdown() {
+    use std::io::{self, BufRead, Read, Write};
+
+    let mut server = Server::new();
+    let mut out = Vec::new();
+    let mut input = &b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n"[..];
+    assert_eq!(crate::run_loop(&mut input, &mut out, &mut server), crate::Shutdown::Eof);
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("\"id\":1") && text.contains("\"result\":{}"), "ping was answered: {text}");
+
+    struct BrokenPipe;
+    impl Write for BrokenPipe {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> { Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed")) }
+        fn flush(&mut self) -> io::Result<()> { Ok(()) }
+    }
+    let mut input = &b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}\n"[..];
+    assert_eq!(crate::run_loop(&mut input, &mut BrokenPipe, &mut server), crate::Shutdown::BrokenPipe);
+    let rest = String::from_utf8_lossy(input);
+    assert!(rest.contains("\"id\":3"), "the loop stopped at the broken pipe: {rest}");
+
+    struct UnexpectedEof;
+    impl Read for UnexpectedEof {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> { Err(io::Error::new(io::ErrorKind::UnexpectedEof, "eof")) }
+    }
+    impl BufRead for UnexpectedEof {
+        fn fill_buf(&mut self) -> io::Result<&[u8]> { Err(io::Error::new(io::ErrorKind::UnexpectedEof, "eof")) }
+        fn consume(&mut self, _: usize) {}
+    }
+    assert_eq!(crate::run_loop(&mut UnexpectedEof, &mut Vec::new(), &mut server), crate::Shutdown::Eof);
+}
+
+#[test]
+fn shutting_down_releases_the_open_session() {
+    let mut server = Server::new();
+    sample(&mut server);
+    assert!(server.session.is_some());
+    server.shutdown();
+    assert!(server.session.is_none());
+    assert!(server.gpu_name().is_none());
+}
+
 /// QA 2026-11: a call to a tool that does not exist came back as a tool result with isError,
 /// which MCP reserves for a tool that ran and failed; the spec asks for error -32602.
 #[test]

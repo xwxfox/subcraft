@@ -30,11 +30,16 @@ result -> project_save -> export_textures. Layers are listed top first. Layer an
 the exact name. Colors for base_color/emissive accept '#rrggbb' or [r,g,b] in sRGB 0..1. Paths may be Windows paths \
 (D:\\\\models\\\\a.fbx). Every edit is undoable (undo / redo).";
 
+/// Write one message as a single line.
+fn write_message(out: &mut impl Write, msg: &Value) -> std::io::Result<()> {
+    let text = serde_json::to_string(msg).unwrap_or_else(|_| "{}".into());
+    writeln!(out, "{text}")?;
+    out.flush()
+}
+
 /// Write one message to stdout (the only writer: replies and progress notifications).
 fn send(msg: &Value) -> bool {
-    let text = serde_json::to_string(msg).unwrap_or_else(|_| "{}".into());
-    let mut out = std::io::stdout().lock();
-    writeln!(out, "{text}").and_then(|_| out.flush()).is_ok()
+    write_message(&mut std::io::stdout(), msg).is_ok()
 }
 
 /// MCP progress notifications for the running tool call, when the client asked for them
@@ -62,23 +67,82 @@ pub mod progress {
     }
 }
 
-/// The MCP server loop: JSON-RPC over stdin / stdout until stdin closes.
-pub fn run_stdio() {
-    let mut server = server::Server::new();
-    let mut stdin = std::io::stdin().lock();
+/// Why the stdio loop ended. Every reason is a clean shutdown for the process: EOF on stdin
+/// or a closed/broken stdout means the MCP client is gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Shutdown {
+    Eof,
+    BrokenPipe,
+    ReadFailed,
+    WriteFailed,
+}
+
+/// Answer requests until the client goes away. Kept generic so the shutdown paths can be tested
+/// without real pipes.
+fn run_loop(input: &mut impl BufRead, output: &mut impl Write, server: &mut server::Server) -> Shutdown {
     let mut line = Vec::new();
     loop {
         line.clear();
-        match stdin.read_until(b'\n', &mut line) {
-            Ok(0) | Err(_) => break,
+        match input.read_until(b'\n', &mut line) {
+            Ok(0) => return Shutdown::Eof,
             Ok(_) => {}
-        }
-        if let Some(reply) = reply_to_line(&mut server, &line)
-            && !send(&reply) {
-                break;
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Shutdown::Eof,
+            Err(e) => {
+                eprintln!("[subcraft-mcp] stdin read failed: {e}");
+                return Shutdown::ReadFailed;
             }
+        }
+        let Some(reply) = reply_to_line(server, &line) else { continue };
+        if let Err(e) = write_message(output, &reply) {
+            if e.kind() == std::io::ErrorKind::BrokenPipe {
+                return Shutdown::BrokenPipe;
+            }
+            eprintln!("[subcraft-mcp] stdout write failed: {e}");
+            return Shutdown::WriteFailed;
+        }
     }
 }
+
+/// The MCP server loop: JSON-RPC over stdin / stdout until the client closes a pipe. On the
+/// way out the GPU device and open project are dropped (otherwise wgpu VRAM lingers until the
+/// OS reaps the process) and the process exits without waiting for background workers.
+pub fn run_stdio() {
+    let mut server = server::Server::new();
+    let shutdown = {
+        let mut input = std::io::stdin().lock();
+        let mut output = std::io::stdout();
+        run_loop(&mut input, &mut output, &mut server)
+    };
+    eprintln!("[subcraft-mcp] shutdown: {shutdown:?}");
+    server.shutdown();
+    drop(server);
+    std::process::exit(0);
+}
+
+/// On Linux ask the kernel to send SIGTERM when the MCP host process exits. Without it an
+/// orphaned server whose stdin stays open stayed alive holding its wgpu device and VRAM until
+/// it was killed by hand. Runs at startup, before any GPU or project state exists.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+pub fn arm_parent_death_signal() {
+    // SAFETY: prctl(2) with PR_SET_PDEATHSIG only sets the calling thread's parent-death signal;
+    // getppid(2) takes no arguments and has no preconditions.
+    let before = unsafe { libc::getppid() };
+    let armed = unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) } == 0;
+    if !armed {
+        eprintln!("[subcraft-mcp] warning: PR_SET_PDEATHSIG failed: {}", std::io::Error::last_os_error());
+    }
+    let after = unsafe { libc::getppid() };
+    if after == 1 || after != before {
+        // The parent exited before the signal was armed (or in the race between the two calls):
+        // no signal will arrive, so do not linger as an orphan.
+        std::process::exit(0);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn arm_parent_death_signal() {}
 
 /// The reply to one line of stdin, `None` when it needs none. A line that is not UTF-8 used to
 /// end the server (the line reader stops on it); a message that is not an object, and an empty

@@ -4535,6 +4535,7 @@ version = "0.8.2"
 dependencies = [
  "glam 0.30.10",
  "image",
+ "libc",
  "mimalloc",
  "rhai",
  "serde",

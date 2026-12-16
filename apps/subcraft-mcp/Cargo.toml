@@ -37,3 +37,8 @@ uuid.workspace = true
 image.workspace = true
 mimalloc.workspace = true
 rhai.workspace = true
+
+# Linux parent-death signal: an orphaned stdio server must not keep running (and holding VRAM)
+# when its MCP client dies without closing stdin.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

@@ -12,10 +12,10 @@ use subcraft_ui::orbit::{CameraView, OrbitCamera};
 
 pub struct Gpu {
     pub adapter: String,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    renderer: ViewportRenderer,
     uploaded_env: Option<AssetId>,
+    renderer: ViewportRenderer,
+    queue: wgpu::Queue,
+    device: wgpu::Device,
 }
 
 impl Gpu {

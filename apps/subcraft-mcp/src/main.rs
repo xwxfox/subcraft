@@ -5,6 +5,7 @@
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
+    subcraft_mcp::arm_parent_death_signal();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("--script") => std::process::exit(subcraft_mcp::script::run_cli(&args[1..])),
