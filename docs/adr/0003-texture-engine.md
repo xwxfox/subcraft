@@ -65,8 +65,9 @@ triangles → `cov += a·(1 − cov)` with `a` = footprint × flow. Texels are r
 pre-stroke snapshot by `k = cov × stroke_opacity`: paint = source-over in premultiplied space
 (no halo of the image's fill value at soft edges), erase multiplies alpha by `1 − k`, a mask base
 lerps toward the mask value (erase: toward its fill). Visibility = CPU depth map of the whole
-mesh (cached per camera; slope-scaled bias, lenient 2×2 lookup) + backface culling against the
-projection direction. UV alignment skips 3D visibility (it paints the UV disc, like the 2D view).
+mesh (cached per camera; the sample's tangent plane is projected to each of the nearest 2×2
+pixels and compared with a small constant bias, so thin shells do not leak through) + backface
+culling against the projection direction. UV alignment skips 3D visibility (it paints the UV disc, like the 2D view).
 Polygon fill (triangle / mesh element / UV island) writes coverage 1 through the same path.
 
 ## Consequences

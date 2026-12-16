@@ -66,7 +66,7 @@ impl DepthMap {
                 }
             }
         }
-        Self { width: w, height: h, depth, bias: 1e-4 * mesh.bounds.diagonal() }
+        Self { width: w, height: h, depth, bias: 1e-5 * mesh.bounds.diagonal().max(1e-6) }
     }
 
     #[inline]
@@ -78,23 +78,51 @@ impl DepthMap {
     }
 
     /// True if surface point `p` with geometric normal `n` is not hidden behind other geometry.
-    /// Points outside the viewport are never visible. The bias grows with the surface slope
-    /// (one pixel's depth extent), and the 2×2 pixels around the projection are tested
-    /// leniently (farthest wins) to avoid self-occlusion at pixel-sized creases.
+    /// Points outside the viewport are never visible. Each pixel around the projection stores
+    /// the nearest surface depth; the sample's own tangent plane is projected to that pixel
+    /// center so a thin layer behind the painted surface is not let through by a slope-sized
+    /// tolerance (the old slope margin was wider than real thin-shell gaps at grazing angles,
+    /// painting hidden ear/back layers through the front). A small constant bias covers float
+    /// and crease precision only.
     pub fn visible(&self, camera: &Camera, p: Vec3, n: Vec3) -> bool {
         let Some(s) = camera.project(p) else { return false };
         if s.x < 0.0 || s.y < 0.0 || s.x >= self.width as f32 || s.y >= self.height as f32 {
             return false;
         }
         let (fx, fy) = ((s.x - 0.5).floor() as i64, (s.y - 0.5).floor() as i64);
-        let far = self.at(fx, fy).max(self.at(fx + 1, fy)).max(self.at(fx, fy + 1)).max(self.at(fx + 1, fy + 1));
-        if far.is_infinite() {
-            return true;
+        let pv = camera.view.transform_point3(p);
+        let nv = camera.view.transform_vector3(n);
+        let c = nv.dot(pv);
+        let ortho = camera.is_orthographic();
+        let inv_fx = 1.0 / camera.proj.x_axis.x;
+        let inv_fy = 1.0 / camera.proj.y_axis.y;
+        let (w, h) = (self.width as f32, self.height as f32);
+        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let (x, y) = (fx + dx, fy + dy);
+            let depth = self.at(x, y);
+            if depth.is_infinite() {
+                continue;
+            }
+            let (qx, qy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let plane_depth = if ortho {
+                let xv = 2.0 * (qx / w - 0.5) * inv_fx;
+                let yv = 2.0 * (0.5 - qy / h) * inv_fy;
+                if nv.z.abs() < 1e-9 { continue; }
+                (nv.x * xv + nv.y * yv - c) / nv.z
+            } else {
+                let kx = 2.0 * (qx / w - 0.5) * inv_fx;
+                let ky = 2.0 * (0.5 - qy / h) * inv_fy;
+                let denom = nv.x * kx + nv.y * ky - nv.z;
+                if denom.abs() < 1e-12 { continue; }
+                c / denom
+            };
+            if plane_depth.is_finite() && depth < plane_depth - self.bias {
+                return false;
+            }
         }
-        let cos = n.dot(-camera.projection_dir(p)).abs().max(0.05);
-        let tan = (1.0 - cos * cos).max(0.0).sqrt() / cos;
-        let pixel = 1.0 / camera.pixels_per_unit(s.z);
-        s.z <= far + self.bias + 2.0 * pixel * tan
+        // A sample whose 2×2 neighborhood has no geometry at all is on a sub-pixel sliver;
+        // keep it paintable (the old map treated empty neighborhoods as visible).
+        true
     }
 }
 
@@ -192,6 +220,20 @@ mod tests {
         assert!(map.depth[0].is_infinite());
         assert!(map.visible(&cam, Vec3::new(0.2, 0.1, 1.0), Vec3::Z));
         assert!(!map.visible(&cam, Vec3::new(0.2, 0.1, -1.0), -Vec3::Z), "back face hidden");
+    }
+
+    #[test]
+    fn oblique_thin_layers_are_occluded_in_perspective_and_orthographic_views() {
+        let mesh = primitives::thin_slab(1.0, 1.0, 0.002);
+        for cam in [
+            Camera::perspective(Vec3::new(2.0, 0.35, 1.2), Vec3::ZERO, Vec3::Y, 40.0, 0.1, 100.0, [512, 512]),
+            Camera::orthographic(Vec3::new(2.0, 0.35, 1.2), Vec3::ZERO, Vec3::Y, 0.8, 0.1, 100.0, [512, 512]),
+        ] {
+            let map = DepthMap::render(&mesh, &cam);
+            assert!(map.visible(&cam, Vec3::new(0.0, 0.0, 0.001), Vec3::Z), "front surface visible");
+            assert!(!map.visible(&cam, Vec3::new(0.0, 0.0, -0.001), Vec3::Z), "same-facing hidden layer occluded");
+            assert!(!map.visible(&cam, Vec3::new(0.0, 0.0, -0.001), -Vec3::Z), "back surface occluded");
+        }
     }
 
     #[test]

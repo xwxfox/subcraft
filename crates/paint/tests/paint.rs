@@ -184,6 +184,86 @@ fn painting_the_front_of_a_thin_slab_leaves_the_back_island_untouched() {
     slab_back_untouched(BrushSettings { alignment: Alignment::TangentPlanar, ..base });
 }
 
+/// A thin shell viewed obliquely used to let the back island through the depth test: the slope
+/// margin (2 px * tan) was wider than the shell's depth separation, even though the depth map
+/// itself had the front surface in front.
+#[test]
+fn oblique_stroke_on_a_thin_shell_leaves_the_hidden_side_untouched() {
+    let res = 256;
+    let mut sc = Scene::new(primitives::thin_slab(1.0, 1.0, 0.002), res);
+    let cam = Camera::perspective(Vec3::new(2.0, 0.35, 1.2), Vec3::ZERO, Vec3::Y, 40.0, 0.1, 100.0, [512, 512]);
+    let settings = BrushSettings { size: 40.0, hardness: 0.5, backface_culling: false, ..BrushSettings::default() };
+    let z = 0.001;
+    sc.stroke(&cam, &[Vec3::new(-0.3, -0.25, z), Vec3::new(0.3, 0.2, z)], settings, StrokeOptions::default(), &red());
+    let img = sc.image(ChannelKind::BaseColor).expect("front painted");
+    let surf = sc.surface();
+    let (mut front, mut back) = (0, 0);
+    for i in 0..surf.triangle.len() {
+        if !surf.covered(i) {
+            continue;
+        }
+        let n = sc.mesh.geometric_normal(surf.triangle[i] as usize);
+        if n.z > 0.9 && alpha(&img, i, res) > 0.5 {
+            front += 1;
+        }
+        if n.z < -0.9 && alpha(&img, i, res) != 0.0 {
+            back += 1;
+        }
+    }
+    assert!(front > 200, "front visible face painted ({front} texels)");
+    assert_eq!(back, 0, "hidden back island painted through an oblique shell");
+}
+
+/// Two parallel sheets facing the camera (like layered ear cards): the rear sheet faces the
+/// camera too, so backface culling does not help; depth occlusion must keep the stroke on the
+/// front sheet.
+#[test]
+fn a_front_stroke_does_not_reach_a_same_facing_sheet_behind() {
+    use subcraft_mesh::{Corner, MeshBuilder};
+    let gap = 0.002f32;
+    let mut b = MeshBuilder::new("Sheets");
+    let m = b.material("Sheets");
+    for (z, u0, u1) in [(gap * 0.5, 0.05, 0.45), (-gap * 0.5, 0.55, 0.95)] {
+        let q = [
+            Vec3::new(-0.5, -0.5, z),
+            Vec3::new(0.5, -0.5, z),
+            Vec3::new(0.5, 0.5, z),
+            Vec3::new(-0.5, 0.5, z),
+        ];
+        let uv = [
+            Vec2::new(u0, 0.05),
+            Vec2::new(u1, 0.05),
+            Vec2::new(u1, 0.95),
+            Vec2::new(u0, 0.95),
+        ];
+        let c = |k: usize| Corner { position: q[k], normal: Some(Vec3::Z), uv: Some(uv[k]) };
+        b.push_triangle(m, [c(0), c(1), c(2)]);
+        b.push_triangle(m, [c(0), c(2), c(3)]);
+    }
+    let mesh = b.build().expect("two valid sheets");
+    let res = 256;
+    let mut sc = Scene::new(mesh, res);
+    let cam = Camera::perspective(Vec3::new(1.8, 0.4, 1.4), Vec3::ZERO, Vec3::Y, 40.0, 0.1, 100.0, [512, 512]);
+    let settings = BrushSettings { size: 40.0, hardness: 0.5, ..BrushSettings::default() };
+    sc.stroke(&cam, &[Vec3::new(-0.3, -0.2, gap * 0.5), Vec3::new(0.3, 0.2, gap * 0.5)], settings, StrokeOptions::default(), &red());
+    let img = sc.image(ChannelKind::BaseColor).expect("front sheet painted");
+    let surf = sc.surface();
+    let (mut front, mut back) = (0, 0);
+    for i in 0..surf.triangle.len() {
+        if !surf.covered(i) {
+            continue;
+        }
+        let a = alpha(&img, i, res);
+        if surf.position[i][2] > 0.0 && a > 0.5 {
+            front += 1;
+        } else if surf.position[i][2] < 0.0 && a != 0.0 {
+            back += 1;
+        }
+    }
+    assert!(front > 200, "front sheet painted ({front} texels)");
+    assert_eq!(back, 0, "rear same-facing sheet painted from the front");
+}
+
 #[test]
 fn disabled_channels_are_byte_identical_after_a_stroke() {
     let mut sc = Scene::new(primitives::cube(2.0), 128);
