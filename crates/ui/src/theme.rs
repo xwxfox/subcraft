@@ -534,27 +534,55 @@ pub fn apply(ctx: &egui::Context) {
             (TextStyle::Monospace, FontId::monospace(12.0)),
         ]
         .into();
+        s.interaction.selectable_labels = false;
+    });
+    apply_spacing(ctx, false);
+}
+
+fn touch_friendly_id() -> egui::Id {
+    egui::Id::new("subcraft_touch_friendly")
+}
+
+/// Whether Settings > General > Touch-friendly controls is on for this context.
+pub fn touch_friendly(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(touch_friendly_id()).unwrap_or(false))
+}
+
+/// Spacing of every stock egui widget. `touch_friendly` enlarges hit targets, paddings,
+/// sliders, checkbox icons and scrollbars for a finger without changing colours or fonts.
+pub fn apply_spacing(ctx: &egui::Context, touch_friendly: bool) {
+    ctx.global_style_mut(|s| {
         let sp = &mut s.spacing;
-        sp.item_spacing = egui::vec2(SP_S, SP_S);
-        sp.button_padding = egui::vec2(10.0, 5.0);
+        sp.item_spacing = egui::vec2(SP_S, if touch_friendly { 10.0 } else { SP_S });
+        sp.button_padding = egui::vec2(10.0, if touch_friendly { 7.0 } else { 5.0 });
         // Sliders derive their circular handle radius from this height; padding and explicit
         // button sizes retain the larger hit targets used elsewhere.
-        sp.interact_size = egui::vec2(36.0, 18.0);
+        sp.interact_size = egui::vec2(36.0, if touch_friendly { 30.0 } else { 18.0 });
         sp.window_margin = Margin::same(16);
         sp.menu_margin = Margin::same(6);
         sp.indent = 16.0;
         sp.slider_width = 150.0;
-        sp.slider_rail_height = 4.0;
+        sp.slider_rail_height = if touch_friendly { 6.0 } else { 4.0 };
         sp.combo_width = 150.0;
-        sp.icon_width = 16.0;
-        sp.icon_width_inner = 9.0;
-        sp.icon_spacing = 8.0;
+        sp.icon_width = if touch_friendly { 20.0 } else { 16.0 };
+        sp.icon_width_inner = if touch_friendly { 11.0 } else { 9.0 };
+        sp.icon_spacing = if touch_friendly { 10.0 } else { 8.0 };
         sp.menu_spacing = 4.0;
         sp.tooltip_width = 320.0;
-        sp.scroll.bar_width = 6.0;
+        sp.scroll.bar_width = if touch_friendly { 10.0 } else { 6.0 };
         sp.scroll.floating = true;
-        s.interaction.selectable_labels = false;
     });
+    ctx.data_mut(|d| d.insert_temp(touch_friendly_id(), touch_friendly));
+}
+
+/// Apply the touch spacing when it differs from what this context last had (cheap to call
+/// every frame, as preferences do).
+pub fn follow_touch_friendly(ctx: &egui::Context, touch_friendly: bool) {
+    let applied = ctx.data(|d| d.get_temp::<bool>(touch_friendly_id()));
+    if applied != Some(touch_friendly) {
+        apply_spacing(ctx, touch_friendly);
+        ctx.request_repaint();
+    }
 }
 
 /// Switch to `kind`: the next frame draws with it (Settings > General > Theme).
@@ -660,19 +688,20 @@ pub fn visuals(p: &Palette) -> Visuals {
 /// Dock styling: tab strip, the active tab merges with its panel, thin gaps between panels.
 pub fn dock_style(ui_style: &egui::Style) -> DockStyle {
     let p = palette();
+    let touch = ui_style.spacing.interact_size.y >= 28.0;
     let mut d = DockStyle::from_egui(ui_style);
     d.dock_area_padding = None;
     d.main_surface_border_stroke = Stroke::NONE;
     d.main_surface_border_rounding = CornerRadius::ZERO;
 
-    d.separator.width = 3.0;
-    d.separator.extra_interact_width = 4.0;
+    d.separator.width = if touch { 5.0 } else { 3.0 };
+    d.separator.extra_interact_width = if touch { 8.0 } else { 4.0 };
     d.separator.color_idle = p.bg_0;
     d.separator.color_hovered = p.accent_dim;
     d.separator.color_dragged = p.accent;
 
     d.tab_bar.bg_fill = p.bg_2;
-    d.tab_bar.height = 32.0;
+    d.tab_bar.height = if touch { 40.0 } else { 32.0 };
     d.tab_bar.corner_radius = CornerRadius::ZERO;
     d.tab_bar.hline_color = p.border;
     d.tab_bar.inner_margin = Margin::ZERO;
@@ -754,6 +783,27 @@ mod tests {
         let k = 1.0 - alpha as f32 / 255.0;
         let f = |v: u8| (v as f32 * k).round() as u8;
         Color32::from_rgb(f(over.r()), f(over.g()), f(over.b()))
+    }
+
+    #[test]
+    fn touch_friendly_spacing_enlarges_stock_controls_and_restores() {
+        let ctx = egui::Context::default();
+        apply(&ctx);
+        assert!(!touch_friendly(&ctx));
+        assert_eq!(ctx.global_style().spacing.interact_size.y, 18.0);
+        follow_touch_friendly(&ctx, true);
+        let style = ctx.global_style();
+        assert!(touch_friendly(&ctx));
+        assert!(style.spacing.interact_size.y >= 28.0, "buttons, sliders and checkboxes: {}", style.spacing.interact_size.y);
+        assert!(style.spacing.icon_width >= 20.0, "checkbox box");
+        assert!(style.spacing.scroll.bar_width >= 10.0, "scrollbar grip");
+        assert!(dock_style(&style).tab_bar.height >= 40.0, "panel tabs");
+        follow_touch_friendly(&ctx, true);
+        follow_touch_friendly(&ctx, false);
+        assert!(!touch_friendly(&ctx));
+        assert_eq!(ctx.global_style().spacing.interact_size.y, 18.0);
+        assert_eq!(ctx.global_style().spacing.icon_width, 16.0);
+        assert_eq!(dock_style(&ctx.global_style()).tab_bar.height, 32.0);
     }
 
     /// QA 2026-11: pills, the brush notice, shortcut hints and pen anchors over the 3D view used

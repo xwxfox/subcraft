@@ -51,6 +51,9 @@ pub struct Preferences {
     /// Panel tabs that don't fit their panel's width wrap onto more rows instead of
     /// scrolling (issue #637, "stacked tabs").
     pub stacked_tabs: bool,
+    /// Larger controls, sliders and hit targets for a touchscreen, and one-finger drag pans
+    /// the 2D view instead of painting (the pencil paints).
+    pub touch_friendly: bool,
     /// Assets panel in List view (one row per asset) instead of thumbnails.
     pub shelf_list_view: bool,
     /// Assets panel saved searches (Painter keeps them in Shelf.ini).
@@ -173,6 +176,7 @@ impl Default for Preferences {
             auto_update_minutes: 5,
             simplified_layer_thumbnails: false,
             stacked_tabs: true,
+            touch_friendly: false,
             shelf_list_view: false,
             shelf_saved_searches: Vec::new(),
             extra_libraries: Vec::new(),
@@ -222,6 +226,7 @@ impl Preferences {
         subcraft_app::Keymap::new(self.keymap, self.custom_keys.clone())
     }
     pub fn apply_ui_size(&mut self, ctx: &egui::Context) {
+        crate::theme::follow_touch_friendly(ctx, self.touch_friendly);
         if !self.ui_size_85 {
             if self.ui_size_percent == OLD_DEFAULT_UI_SIZE {
                 self.ui_size_percent = DEFAULT_UI_SIZE;
@@ -473,6 +478,8 @@ pub fn preferences_window(state: &mut UiState, ctx: &egui::Context) {
             }
         });
         ui.label(RichText::new(tr("Scale text, icons and controls together. Default: 85%.")).small().color(TEXT_DIM()));
+        pref_check(ui, &mut rec.prefs.touch_friendly, PREF_DEFAULTS.touch_friendly, tr("Touch-friendly controls"))
+            .on_hover_text(tr("Larger buttons, sliders and checkboxes, and one-finger drag pans the 2D view (paint with a pen). Two fingers still pan, pinch and rotate."));
         ui.add_space(12.0);
         ui.separator();
         ui.add_space(8.0);
@@ -818,6 +825,18 @@ mod tests {
         assert_eq!(Preferences::from_json_lenient(&json).accent_color, Some([40, 120, 255]));
         let broken = Preferences::from_json_lenient(r#"{"accent_color":"blue","autosave_minutes":4}"#);
         assert_eq!((broken.accent_color, broken.autosave_minutes), (None, 4), "a broken value keeps the rest");
+    }
+
+    #[test]
+    fn touch_friendly_controls_are_saved_and_default_off() {
+        let d = Preferences::default();
+        assert!(!d.touch_friendly, "desktop behaviour is the default");
+        let mut p = d.clone();
+        p.touch_friendly = true;
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(json.contains("\"touch_friendly\":true"), "{json}");
+        assert!(Preferences::from_json_lenient(&json).touch_friendly);
+        assert!(!Preferences::from_json_lenient(r#"{"autosave_minutes":3}"#).touch_friendly, "older files keep it off");
     }
 
     #[test]

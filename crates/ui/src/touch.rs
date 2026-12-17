@@ -3,10 +3,12 @@
 //!
 //! egui-winit turns one touch into pointer events. Outside the 3D view a single finger reaches
 //! egui unchanged, so clicks, drags, sliders, scrolling and the 2D tools work. In the 3D view a
-//! single finger is camera navigation and never paints; the pencil is for painting. When a touch
-//! gesture starts over a view, TouchInput releases the pointer that the finger was driving (if
-//! any), then suppresses the touch-generated pointer events until every finger of that gesture
-//! has lifted. That keeps a pinch / pan / rotate from painting or dragging widgets underneath.
+//! single finger is camera navigation and never paints; the pencil is for painting. With
+//! Settings > General > Touch-friendly controls on, a single finger in the 2D view pans that
+//! view as well instead of driving the painting tool. When a touch gesture starts over a view,
+//! TouchInput releases the pointer that the finger was driving (if any), then suppresses the
+//! touch-generated pointer events until every finger of that gesture has lifted. That keeps a
+//! pinch / pan / rotate from painting or dragging widgets underneath.
 //!
 //! Views register their rectangle and layer each frame ([`TouchInput::add_view`]), the same way
 //! [`crate::panel_scroll`] does, and consume [`TouchInput::gesture`] while they draw.
@@ -118,6 +120,9 @@ pub struct TouchInput {
     frames: [FrameGesture; 2],
     /// Finalized output for this frame.
     output: [Option<TouchGesture>; 2],
+    /// Settings > General > Touch-friendly controls: a single finger in the 2D view pans it
+    /// instead of painting or using the active tool (the pen still paints).
+    touch_friendly: bool,
     /// The pointer is currently driven by a touchscreen contact (not a mouse or tablet pen).
     pointer_is_touch: bool,
     /// Primary button state as seen by egui (only events actually passed/synthesized count).
@@ -145,6 +150,7 @@ impl Default for TouchInput {
             lock_last_center: Pos2::ZERO,
             frames: [FrameGesture::default(), FrameGesture::default()],
             output: [None, None],
+            touch_friendly: false,
             pointer_is_touch: false,
             primary_down: false,
             touch_primary_down: false,
@@ -369,6 +375,11 @@ impl TouchInput {
     /// This frame's gesture report for `view`, if a gesture changed in it this frame.
     pub fn gesture(&self, view: TouchView) -> Option<TouchGesture> {
         self.output[view_index(view)]
+    }
+
+    /// Set Settings > General > Touch-friendly controls (single-finger 2D panning).
+    pub fn set_touch_friendly(&mut self, on: bool) {
+        self.touch_friendly = on;
     }
 
     /// The pointer is currently driven by a touchscreen contact (not a mouse or tablet pen).
@@ -638,12 +649,15 @@ impl TouchInput {
         self.pointer_is_touch = true;
         let count = self.contacts.len();
         if count < 2 {
-            if count == 1 && target == Some(TouchView::View3d) {
+            let single_finger_navigation = target.filter(|view| {
+                *view == TouchView::View3d || (self.touch_friendly && *view == TouchView::View2d)
+            });
+            if count == 1 && let Some(view) = single_finger_navigation {
                 // A single finger in the 3D view always drives the camera, never the active
-                // painting tool: the pencil is the painting tool there. Starting the gesture on
-                // contact makes the whole drag a camera move and keeps any pointer press from
-                // reaching the tools or UI underneath.
-                let view = TouchView::View3d;
+                // painting tool: the pencil is the painting tool there. With touch-friendly
+                // controls it also pans the 2D view. Starting the gesture on contact makes the
+                // whole drag a navigation move and keeps any pointer press from reaching the
+                // tools or UI underneath.
                 self.lock_view = Some(view);
                 let points = self.snapshot();
                 let center = centroid(&points).unwrap_or(pos);

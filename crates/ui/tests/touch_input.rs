@@ -211,6 +211,43 @@ fn single_finger_in_3d_view_is_camera_only_while_2d_and_pen_keep_their_controls(
 }
 
 #[test]
+fn touch_friendly_makes_a_single_2d_finger_pan_and_blocks_painting() {
+    let mut h = Harness::new();
+    let p = pos2(650.0, 260.0);
+    // With touch-friendly controls on, a 2D finger starts a one-finger pan gesture and no
+    // pointer events reach the painting tools; the pen still paints there.
+    h.input.set_touch_friendly(true);
+    let out = h.step(finger_start(1, p));
+    assert!(!pointer_activity(&out), "2D touch-friendly finger must not press the pointer: {out:?}");
+    assert!(h.input.pointer_is_touch());
+    assert!(h.input.gesture_active());
+    let g = h.input.gesture(TouchView::View2d).expect("one 2D finger starts a pan gesture");
+    assert_eq!((g.phase, g.fingers), (TouchGesturePhase::Began, 1));
+    assert!(h.input.gesture(TouchView::View3d).is_none());
+
+    let moved = pos2(672.0, 249.0);
+    let out = h.step(finger_move(1, moved));
+    assert!(!pointer_activity(&out), "2D finger movement stays navigation: {out:?}");
+    let g = h.input.gesture(TouchView::View2d).expect("2D finger pan continues");
+    assert_eq!((g.phase, g.fingers), (TouchGesturePhase::Changed, 1));
+    assert!(approx(g.translation.x, 22.0) && approx(g.translation.y, -11.0), "pan delta {:?}", g.translation);
+
+    let out = h.step(finger_end(1, moved));
+    let g = h.input.gesture(TouchView::View2d).expect("2D finger pan ends");
+    assert_eq!(g.phase, TouchGesturePhase::Ended);
+    assert!(!has_primary(&out, true), "ending the pan does not press a tool: {out:?}");
+    assert!(!h.input.gesture_active());
+    assert!(!h.input.pointer_is_touch());
+
+    // Turning it off restores the 2D finger as a painting tool input.
+    h.input.set_touch_friendly(false);
+    let out = h.step(finger_start(2, p));
+    assert!(has_primary(&out, true), "plain 2D finger paints again: {out:?}");
+    assert!(h.input.gesture(TouchView::View2d).is_none());
+    h.step(finger_end(2, p));
+}
+
+#[test]
 fn two_finger_3d_gesture_reports_pinch_pan_rotate_and_never_presses_the_pointer() {
     let mut h = Harness::new();
     let (a0, b0) = (pos2(150.0, 200.0), pos2(250.0, 200.0));

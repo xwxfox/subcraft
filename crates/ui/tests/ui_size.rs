@@ -125,6 +125,40 @@ fn first_preference_scales_the_context_live_and_reset_restores_the_smaller_defau
 }
 
 #[test]
+fn touch_friendly_controls_checkbox_applies_larger_spacing_and_persists() {
+    let mut state = UiState::new(Session::new(subcraft_mesh::primitives::cube(2.0), 64), None);
+    state.recovery.show_prefs = true;
+    let ctx = egui::Context::default();
+    theme::apply(&ctx);
+    assert!(!state.recovery.prefs.touch_friendly);
+    assert!(!theme::touch_friendly(&ctx));
+    for _ in 0..4 {
+        frame(&mut state, &ctx, vec![]);
+    }
+    let out = frame(&mut state, &ctx, vec![]);
+    let label = pos(&out, "Touch-friendly controls");
+    click(&mut state, &ctx, label);
+    for _ in 0..4 {
+        frame(&mut state, &ctx, vec![]);
+    }
+    assert!(state.recovery.prefs.touch_friendly);
+    assert!(theme::touch_friendly(&ctx));
+    assert!(ctx.global_style().spacing.interact_size.y >= 28.0, "the checkbox enlarged stock controls: {}", ctx.global_style().spacing.interact_size.y);
+    let saved = serde_json::to_string(&state.recovery.prefs).unwrap();
+    assert!(Preferences::from_json_lenient(&saved).touch_friendly);
+    // Clicking again switches it back off.
+    let out = frame(&mut state, &ctx, vec![]);
+    let label = pos(&out, "Touch-friendly controls");
+    click(&mut state, &ctx, label);
+    for _ in 0..4 {
+        frame(&mut state, &ctx, vec![]);
+    }
+    assert!(!state.recovery.prefs.touch_friendly);
+    assert!(!theme::touch_friendly(&ctx));
+    assert_eq!(ctx.global_style().spacing.interact_size.y, 18.0);
+}
+
+#[test]
 fn scene_dabs_write_the_same_texels_at_small_default_and_large_ui_sizes() {
     use subcraft_core::{ChannelKind, ChannelValue};
     let mut reference: Option<Vec<[f32; 4]>> = None;

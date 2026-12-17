@@ -2602,6 +2602,7 @@ impl eframe::App for SubcraftApp {
         let before = self.state.pen_input.synthesized;
         self.state.pen_input.fix(&mut raw_input.events);
         self.state.touch.begin_frame();
+        self.state.touch.set_touch_friendly(self.state.recovery.prefs.touch_friendly);
         self.state.touch.fix(&mut raw_input.events, &|pos| _ctx.layer_id_at(pos));
         self.state.panel_scroll.begin_frame();
         self.state.panel_scroll.filter(&mut raw_input.events, &|pos| _ctx.layer_id_at(pos));

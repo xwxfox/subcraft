@@ -32,6 +32,11 @@ pub fn touch_pointer(ui: &Ui) -> bool {
     })
 }
 
+/// Whether Settings > General > Touch-friendly controls is on for this UI.
+pub fn touch_friendly(ui: &Ui) -> bool {
+    crate::theme::touch_friendly(ui.ctx())
+}
+
 /// Sense of a list row that a mouse can drag (reorder, drag onto another row) but a touch drag
 /// scrolls: while a contact drives the pointer the row keeps its click (selection, context menu)
 /// and the enclosing `ScrollArea` gets the drag. A mouse keeps `click_and_drag` exactly.
@@ -154,7 +159,8 @@ pub fn section_with(ui: &mut Ui, id: &str, title: &str, default_open: bool, righ
     let open = state.is_open();
     // Group gap: sections are further apart than rows.
     ui.add_space(SP_XS);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), SECTION_HEIGHT), Sense::click());
+    let section_height = if touch_friendly(ui) { 40.0 } else { SECTION_HEIGHT };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), section_height), Sense::click());
     if resp.clicked() {
         state.toggle(ui);
     }
@@ -393,7 +399,8 @@ pub fn typed_drag(drag: egui::DragValue<'_>) -> egui::DragValue<'_> {
 /// A small outlined toggle chip (channel toggles). `selected` shows the accent outline.
 pub fn chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
     let galley = ui.painter().layout_no_wrap(label.to_string(), theme::font(12.0), TEXT());
-    let size = egui::vec2((galley.size().x + 18.0).max(36.0), 22.0);
+    let height = if touch_friendly(ui) { 28.0 } else { 22.0 };
+    let size = egui::vec2((galley.size().x + 18.0).max(if height > 22.0 { 40.0 } else { 36.0 }), height);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hovered = resp.hovered() && ui.is_enabled();
     let (fill, stroke, fg) = if selected {
@@ -416,7 +423,8 @@ pub fn icon_button(ui: &mut Ui, icon: &str, tooltip: &str) -> Response {
 
 /// Square icon button that shows a selected state in the accent color.
 pub fn icon_toggle(ui: &mut Ui, icon: &str, selected: bool, tooltip: &str) -> Response {
-    let size = Vec2::splat(26.0);
+    let touch = touch_friendly(ui);
+    let size = Vec2::splat(if touch { 32.0 } else { 26.0 });
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let enabled = ui.is_enabled();
     let (bg, fg) = if selected {
@@ -427,14 +435,14 @@ pub fn icon_toggle(ui: &mut Ui, icon: &str, selected: bool, tooltip: &str) -> Re
         (Color32::TRANSPARENT, if enabled { TEXT_DIM() } else { TEXT_FAINT().gamma_multiply(0.6) })
     };
     ui.painter().rect_filled(rect, CornerRadius::same(theme::radius()), bg);
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon, theme::font(15.0), fg);
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon, theme::font(if touch { 17.0 } else { 15.0 }), fg);
     let resp = resp.on_hover_text(tooltip);
     if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp }
 }
 
 /// Large tool button for the tool rail: accent bar on the left when selected.
 pub fn tool_button(ui: &mut Ui, icon: &str, selected: bool, tooltip: &str) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(if touch_friendly(ui) { 44.0 } else { 40.0 }), Sense::click());
     let painter = ui.painter();
     if selected {
         painter.rect_filled(rect, CornerRadius::ZERO, ACCENT_SOFT());
@@ -451,18 +459,26 @@ pub fn tool_button(ui: &mut Ui, icon: &str, selected: bool, tooltip: &str) -> Re
 pub fn primary_button(ui: &mut Ui, text: impl Into<String>) -> Response {
     let text = RichText::new(text.into()).font(theme::font_strong(13.0)).color(Color32::from_rgb(24, 14, 8));
     let fill = if ui.is_enabled() { ACCENT() } else { BG_3() };
-    ui.add(egui::Button::new(text).fill(fill).stroke(Stroke::NONE).corner_radius(theme::radius()).min_size(egui::vec2(0.0, 28.0)))
+    let h = button_height(ui);
+    ui.add(egui::Button::new(text).fill(fill).stroke(Stroke::NONE).corner_radius(theme::radius()).min_size(egui::vec2(0.0, h)))
 }
 
 /// Outline button (secondary action).
 pub fn secondary_button(ui: &mut Ui, text: impl Into<String>) -> Response {
-    ui.add(egui::Button::new(RichText::new(text.into()).color(TEXT_DIM())).fill(BG_3()).stroke(Stroke::NONE).corner_radius(theme::radius()).min_size(egui::vec2(0.0, 28.0)))
+    let h = button_height(ui);
+    ui.add(egui::Button::new(RichText::new(text.into()).color(TEXT_DIM())).fill(BG_3()).stroke(Stroke::NONE).corner_radius(theme::radius()).min_size(egui::vec2(0.0, h)))
 }
 
 /// Calm secondary action: a compact icon, readable hit target, soft corners and no hard outline.
 pub fn quiet_button(ui: &mut Ui, icon: &str, text: &str) -> Response {
+    let h = button_height(ui);
     ui.add(egui::Button::new(RichText::new(format!("{icon}  {text}")).font(theme::font(12.0)).color(TEXT_DIM()))
-        .fill(theme::BG_2()).stroke(Stroke::NONE).corner_radius(theme::radius()).min_size(egui::vec2(0.0, 28.0)))
+        .fill(theme::BG_2()).stroke(Stroke::NONE).corner_radius(theme::radius()).min_size(egui::vec2(0.0, h)))
+}
+
+/// Minimum height of a text button: roomy for fingers in touch-friendly mode.
+fn button_height(ui: &Ui) -> f32 {
+    if touch_friendly(ui) { 32.0 } else { 28.0 }
 }
 
 /// Joined segmented control with rounded outer corners; returns true when the value changed.
@@ -476,7 +492,8 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
             let text = RichText::new(*label).color(if selected { ACCENT() } else { TEXT_DIM() });
             let r = theme::radius();
             let radius = CornerRadius { nw: if i == 0 { r } else { 0 }, sw: if i == 0 { r } else { 0 }, ne: if i == last { r } else { 0 }, se: if i == last { r } else { 0 } };
-            let b = egui::Button::new(text).fill(if selected { ACCENT_SOFT() } else { BG_3() }).stroke(Stroke::NONE).corner_radius(radius).min_size(egui::vec2(0.0, CONTROL_H));
+            let h = if touch_friendly(ui) { 30.0 } else { CONTROL_H };
+            let b = egui::Button::new(text).fill(if selected { ACCENT_SOFT() } else { BG_3() }).stroke(Stroke::NONE).corner_radius(radius).min_size(egui::vec2(0.0, h));
             if ui.add(b).clicked() && !selected {
                 *value = *v;
                 changed = true;

@@ -35,9 +35,10 @@ pub const TOUCH_GESTURES: &[(&str, &str)] = &[
     ("3D view: 1 finger", "orbit the camera (paint with a pencil)"),
     ("3D view: 2 fingers", "drag pan, pinch zoom, twist roll"),
     ("3D view: 3 fingers", "drag pan"),
-    ("2D view: 1 finger", "paint / use the active tool"),
+    ("2D view: 1 finger", "paint / use the active tool (with Touch-friendly controls: pan)"),
     ("2D view: 2 fingers", "pinch zoom, drag pan, twist rotate"),
     ("Panels, dialogs, lists", "tap, drag controls and sliders, drag to scroll"),
+    ("Touch-friendly controls (Settings)", "larger targets; 1-finger 2D pan with pen painting"),
 ];
 
 /// Case-insensitive match of every word of `query` against `haystack`.

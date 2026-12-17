@@ -753,7 +753,7 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
     // ----- painting ----------------------------------------------------------------------------
     // `stroke_pressure` is this frame's contact force: a quick pen tap can touch down, press and
     // lift within one frame, and its dab must use the tap's force, not the reset after release.
-    let (stroke_pressure, carried) = pen_pressure(&ui.input(|i| i.events.clone()), state.pen_pressure);
+    let (stroke_pressure, carried) = ui.input(|i| pen_pressure(&i.events, state.pen_pressure));
     state.pen_pressure = carried;
     // The toolbar's pressure curve (a mouse reports 1, which every curve keeps).
     let stroke_pressure = state.recovery.prefs.viewport.pressure_curve.apply(stroke_pressure);

@@ -782,6 +782,8 @@ SubCraft works with touchscreens for viewport navigation and the interface:
 - **2D view:** 1 finger paints or uses the active tool; 2 fingers pinch to zoom, drag to pan, twist to rotate the texture.
 - **Interface:** tap or drag controls and sliders; drag to scroll panels, dialogs and lists.
 
+**Touch-friendly controls** in **Settings > General > Interface** makes the interface easier to use on a touchscreen: buttons, sliders, checkboxes and scrollbars get larger hit targets, and 1 finger drag pans the 2D view instead of painting or using the active tool (the pencil still paints there). Two-finger gestures keep working in both views. It is off by default, so mouse and keyboard behavior is unchanged.
+
 When a touch starts in a view it is consumed by navigation instead of clicking or painting through it, and single-finger taps still click UI controls outside the views.
 
 **Linux and niri:** on native Wayland, winit delivers touchscreen fingers as `wl_touch` when the compositor advertises the seat touch capability. Under `SUBCRAFT_X11=1` / `--x11` (the existing pen-tablet workaround on niri) touch is delivered through XWayland as XInput2 touch. If touch does not arrive on native Wayland, try starting with `SUBCRAFT_X11=1 subcraft` when XWayland is available; the startup log records which touch path is active, and `SUBCRAFT_INPUT_LOG=1` logs every touch and pointer event. If a touch is interrupted (window focus loss, device removal or a missing touch end), SubCraft releases the held pointer and clears the gesture state so the next tap works without restarting. Pen tablets keep pressure, tilt and side buttons; the X11 pressure backend ignores touch devices so fingers are not duplicated or stolen.

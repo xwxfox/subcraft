@@ -866,7 +866,7 @@ fn paint_input(state: &mut UiState, ui: &Ui, response: &egui::Response, image: F
     let texels_per_px = resolution as f32 / image.side().max(1.0);
     let now = ui.input(|i| i.time);
     // Pen pressure, as in the 3D view (a mouse reports none: 1).
-    let (pressure, carried) = crate::viewport::pen_pressure(&ui.input(|i| i.events.clone()), state.pen_pressure);
+    let (pressure, carried) = ui.input(|i| crate::viewport::pen_pressure(&i.events, state.pen_pressure));
     state.pen_pressure = carried;
     let pressure = state.recovery.prefs.viewport.pressure_curve.apply(pressure);
     // Polygon fill: a click fills the element under the cursor, a drag every element the UV box touches.

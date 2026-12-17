@@ -196,13 +196,28 @@ impl Session {
         if want != self.part_view.excluded {
             self.part_view.excluded = want;
             self.refresh_part_view();
-        } else if self.hidden_set_ids() != self.part_view.hidden_sets {
+        } else if !self.hidden_sets_match() {
             self.refresh_part_view();
         }
     }
 
     fn hidden_set_ids(&self) -> BTreeSet<TextureSetId> {
         self.document().texture_sets.iter().map(|ts| ts.id).filter(|&id| self.is_set_hidden(id)).collect()
+    }
+
+    /// Compare the viewport's hidden texture sets with the session's without allocating a set
+    /// every frame (`sync_excluded_view` runs each frame).
+    fn hidden_sets_match(&self) -> bool {
+        let mut hidden = 0;
+        for ts in &self.document().texture_sets {
+            if self.is_set_hidden(ts.id) {
+                if !self.part_view.hidden_sets.contains(&ts.id) {
+                    return false;
+                }
+                hidden += 1;
+            }
+        }
+        hidden == self.part_view.hidden_sets.len()
     }
 
     fn rebuild_part_view(&mut self) {
