@@ -127,7 +127,7 @@ impl Harness {
 }
 
 #[test]
-fn single_finger_and_tablet_pen_touches_do_not_start_gestures() {
+fn single_finger_in_3d_view_is_camera_only_while_2d_and_pen_keep_their_controls() {
     let mut h = Harness::new();
     assert!(!h.input.pointer_is_touch());
     assert!(!h.input.gesture_active());
@@ -142,23 +142,44 @@ fn single_finger_and_tablet_pen_touches_do_not_start_gestures() {
     assert!(!h.input.gesture_active());
     h.step(vec![primary(mouse, false)]);
 
-    // One finger on the 3D view stays a normal primary-button contact for painting and tools.
+    // One finger in the 3D view is camera navigation: it starts a one-finger gesture and never
+    // sends the primary press/move/release that would paint or click a tool.
     let p = pos2(220.0, 260.0);
     let out = h.step(finger_start(1, p));
-    assert!(has_primary(&out, true), "one-finger touch keeps its primary press: {out:?}");
+    assert!(!pointer_activity(&out), "3D finger press must not reach the pointer: {out:?}");
     assert!(h.input.pointer_is_touch(), "a finger touch marks the pointer as touch");
-    assert!(!h.input.gesture_active());
-    assert!(h.input.gesture(TouchView::View3d).is_none());
+    assert!(h.input.gesture_active());
+    let g = h.input.gesture(TouchView::View3d).expect("one 3D finger starts a camera gesture");
+    assert_eq!((g.phase, g.fingers), (TouchGesturePhase::Began, 1));
+    assert!(h.input.gesture(TouchView::View2d).is_none());
 
     let moved = pos2(250.0, 270.0);
     let out = h.step(finger_move(1, moved));
-    assert!(out.contains(&Event::PointerMoved(moved)), "single-finger movement stays a pointer drag: {out:?}");
-    assert!(h.input.gesture(TouchView::View3d).is_none());
+    assert!(!pointer_activity(&out), "3D finger movement stays camera-only: {out:?}");
+    let g = h.input.gesture(TouchView::View3d).expect("one-finger orbit continues");
+    assert_eq!(g.phase, TouchGesturePhase::Changed);
+    assert_eq!(g.fingers, 1);
+    assert!(approx(g.translation.x, 30.0) && approx(g.translation.y, 10.0), "orbit delta {}", g.translation);
 
     let out = h.step(finger_end(1, moved));
-    assert!(has_primary(&out, false), "lifting one finger releases the press: {out:?}");
+    assert!(!pointer_activity(&out), "3D finger release must not click a tool: {out:?}");
+    let g = h.input.gesture(TouchView::View3d).expect("one-finger gesture ends");
+    assert_eq!(g.phase, TouchGesturePhase::Ended);
     assert!(!h.input.gesture_active());
-    assert!(h.input.gesture(TouchView::View3d).is_none());
+    assert!(!h.input.pointer_is_touch(), "after the touch ends the pointer is no longer a touch pointer");
+
+    // One finger in the 2D view stays a normal primary-button contact for painting and tools.
+    let p2d = pos2(650.0, 260.0);
+    let out = h.step(finger_start(2, p2d));
+    assert!(has_primary(&out, true), "one-finger 2D touch keeps its primary press: {out:?}");
+    assert!(h.input.pointer_is_touch());
+    assert!(!h.input.gesture_active());
+    assert!(h.input.gesture(TouchView::View2d).is_none());
+    let moved2d = pos2(670.0, 270.0);
+    let out = h.step(finger_move(2, moved2d));
+    assert!(out.contains(&Event::PointerMoved(moved2d)), "2D single-finger movement stays a pointer drag: {out:?}");
+    let out = h.step(finger_end(2, moved2d));
+    assert!(has_primary(&out, false), "lifting one finger releases the press: {out:?}");
     assert!(!h.input.pointer_is_touch(), "after the touch ends the pointer is no longer a touch pointer");
 
     // Tablet backend touches carry pressure and already have pointer events from the backend.
@@ -179,18 +200,18 @@ fn single_finger_and_tablet_pen_touches_do_not_start_gestures() {
 
     // A pen contact next to one finger must not look like a two-finger gesture.
     let finger_pos = pos2(210.0, 240.0);
-    let mut events = finger_start(2, finger_pos);
+    let mut events = finger_start(3, finger_pos);
     events.push(pen(TouchPhase::Start, pos2(300.0, 240.0)));
     h.step(events);
-    assert!(h.input.gesture(TouchView::View3d).is_none(), "tablet pen contact is not a second touch finger");
-    assert!(!h.input.gesture_active());
+    let g = h.input.gesture(TouchView::View3d).expect("the single finger still starts its own gesture");
+    assert_eq!(g.fingers, 1, "tablet pen contact is not a second touch finger");
     assert!(h.input.pointer_is_touch(), "the finger still marks the pointer as touch");
     // Clear the mixed contacts.
-    h.step(vec![finger(2, TouchPhase::Cancel, finger_pos), Event::PointerGone, pen(TouchPhase::Cancel, pos2(300.0, 240.0))]);
+    h.step(vec![finger(3, TouchPhase::Cancel, finger_pos), Event::PointerGone, pen(TouchPhase::Cancel, pos2(300.0, 240.0))]);
 }
 
 #[test]
-fn two_finger_3d_gesture_reports_pinch_orbit_rotate_and_releases_the_pointer() {
+fn two_finger_3d_gesture_reports_pinch_pan_rotate_and_never_presses_the_pointer() {
     let mut h = Harness::new();
     let (a0, b0) = (pos2(150.0, 200.0), pos2(250.0, 200.0));
     // Finger A starts with egui-winit's pointer events; finger B only adds a Touch event.
@@ -206,10 +227,8 @@ fn two_finger_3d_gesture_reports_pinch_orbit_rotate_and_releases_the_pointer() {
     assert!(approx(g.rotation, 0.0), "Began rotation {}", g.rotation);
     assert!(h.input.gesture_active());
     assert!(h.input.gesture(TouchView::View2d).is_none(), "fingers in the 3D view do not drive the 2D view");
-    // Starting the gesture releases the touch-driven primary button so a stroke stops instead of
-    // painting through the navigation gesture.
-    assert!(has_primary(&out, false), "gesture start releases the held primary button: {out:?}");
-    assert_eq!(last_primary(&out), Some(false), "the pointer is not left pressed: {out:?}");
+    assert!(!pointer_activity(&out), "touch gesture fingers never press the pointer: {out:?}");
+    assert_eq!(last_primary(&out), None, "no pointer button is sent: {out:?}");
 
     // Spread and drag: centroid (200,200) -> (205,200), distance 100 -> 130.
     let (a1, b1) = (pos2(140.0, 200.0), pos2(270.0, 200.0));
@@ -367,7 +386,7 @@ fn gestures_only_start_inside_the_registered_view_rectangle_and_layer() {
 
 #[test]
 fn cancel_focus_loss_and_reset_clear_state_for_the_next_single_touch() {
-    let tap = pos2(220.0, 220.0);
+    let tap = pos2(950.0, 220.0);
     let (a, b) = (pos2(150.0, 200.0), pos2(250.0, 200.0));
 
     // Cancellation releases active fingers and synthesizes the gesture cancellation.
@@ -425,17 +444,17 @@ fn cancel_focus_loss_and_reset_clear_state_for_the_next_single_touch() {
 #[test]
 fn missing_touch_end_does_not_leave_a_stale_finger_or_block_the_next_touch() {
     let mut h = Harness::new();
-    let p = pos2(200.0, 220.0);
+    let p = pos2(650.0, 220.0);
     let out = h.step(finger_start(1, p));
     assert!(has_primary(&out, true));
     assert!(h.input.pointer_is_touch());
     assert!(!h.input.gesture_active());
     // Move and then lose the touch End: the contact is stuck in the active set.
-    h.step(finger_move(1, pos2(240.0, 220.0)));
+    h.step(finger_move(1, pos2(680.0, 220.0)));
 
     // A new contact reusing the touch id (slot reuse after a lost end) restarts cleanly as one
     // finger, not as a phantom two-finger gesture.
-    let q = pos2(320.0, 300.0);
+    let q = pos2(760.0, 300.0);
     let out = h.step(finger_start(1, q));
     assert!(!h.input.gesture_active(), "a reused touch id must not become a phantom second finger");
     assert!(h.input.gesture(TouchView::View3d).is_none());

@@ -1,11 +1,12 @@
 //! Native touchscreen input: multi-finger gestures over the 3D / 2D views and pointer
 //! arbitration between single-finger UI touches and view gestures.
 //!
-//! egui-winit turns one touch into pointer events. A single finger therefore reaches egui
-//! unchanged, so clicks, drags, sliders, scrolling and painting work. When a gesture starts
-//! over a view, TouchInput releases the pointer that the finger was driving (if any), then
-//! suppresses the touch-generated pointer events until every finger of that gesture has
-//! lifted. That keeps a pinch / pan / rotate from painting or dragging widgets underneath.
+//! egui-winit turns one touch into pointer events. Outside the 3D view a single finger reaches
+//! egui unchanged, so clicks, drags, sliders, scrolling and the 2D tools work. In the 3D view a
+//! single finger is camera navigation and never paints; the pencil is for painting. When a touch
+//! gesture starts over a view, TouchInput releases the pointer that the finger was driving (if
+//! any), then suppresses the touch-generated pointer events until every finger of that gesture
+//! has lifted. That keeps a pinch / pan / rotate from painting or dragging widgets underneath.
 //!
 //! Views register their rectangle and layer each frame ([`TouchInput::add_view`]), the same way
 //! [`crate::panel_scroll`] does, and consume [`TouchInput::gesture`] while they draw.
@@ -637,6 +638,28 @@ impl TouchInput {
         self.pointer_is_touch = true;
         let count = self.contacts.len();
         if count < 2 {
+            if count == 1 && target == Some(TouchView::View3d) {
+                // A single finger in the 3D view always drives the camera, never the active
+                // painting tool: the pencil is the painting tool there. Starting the gesture on
+                // contact makes the whole drag a camera move and keeps any pointer press from
+                // reaching the tools or UI underneath.
+                let view = TouchView::View3d;
+                self.lock_view = Some(view);
+                let points = self.snapshot();
+                let center = centroid(&points).unwrap_or(pos);
+                self.gesture = Some(ActiveGesture { view, prev: points, last_center: center });
+                self.lock_last_center = center;
+                self.frames[view_index(view)] = FrameGesture {
+                    phase: Some(TouchGesturePhase::Began),
+                    translation: Vec2::ZERO,
+                    zoom: 1.0,
+                    rotation: 0.0,
+                    center,
+                    fingers: 1,
+                };
+                self.release_for_gesture(release_pos, out);
+                return true;
+            }
             return false;
         }
         let mut suppress = lock_before.is_some();
@@ -909,17 +932,17 @@ mod tests {
     }
 
     #[test]
-    fn single_touch_passes_through_unchanged() {
+    fn single_touch_outside_the_view_passes_through_unchanged() {
         let mut input = setup();
-        let start = vec![touch(1, TouchPhase::Start, pos2(50.0, 50.0)), Event::PointerMoved(pos2(50.0, 50.0)), press(pos2(50.0, 50.0))];
+        let start = vec![touch(1, TouchPhase::Start, pos2(250.0, 50.0)), Event::PointerMoved(pos2(250.0, 50.0)), press(pos2(250.0, 50.0))];
         assert_eq!(fix(&mut input, start.clone()), start);
         assert!(input.pointer_is_touch());
         assert!(input.gesture(TouchView::View3d).is_none());
         assert!(!input.gesture_active());
-        let r#move = vec![touch(1, TouchPhase::Move, pos2(60.0, 55.0)), Event::PointerMoved(pos2(60.0, 55.0))];
+        let r#move = vec![touch(1, TouchPhase::Move, pos2(260.0, 55.0)), Event::PointerMoved(pos2(260.0, 55.0))];
         assert_eq!(frame_fix(&mut input, r#move.clone()), r#move);
         assert!(input.pointer_is_touch());
-        let end = vec![touch(1, TouchPhase::End, pos2(60.0, 55.0)), release(pos2(60.0, 55.0)), Event::PointerGone];
+        let end = vec![touch(1, TouchPhase::End, pos2(260.0, 55.0)), release(pos2(260.0, 55.0)), Event::PointerGone];
         assert_eq!(frame_fix(&mut input, end.clone()), end);
         assert!(!input.pointer_is_touch());
         assert!(!input.gesture_active());
@@ -927,20 +950,50 @@ mod tests {
     }
 
     #[test]
+    fn single_touch_in_the_3d_view_orbits_and_never_presses_the_pointer() {
+        let mut input = setup();
+        let start = vec![touch(1, TouchPhase::Start, pos2(50.0, 50.0)), Event::PointerMoved(pos2(50.0, 50.0)), press(pos2(50.0, 50.0))];
+        let out = fix(&mut input, start);
+        assert!(out.iter().all(|e| matches!(e, Event::Touch { .. })), "a 3D finger never presses the pointer: {out:?}");
+        let g = input.gesture(TouchView::View3d).expect("one finger begins a camera gesture");
+        assert_eq!((g.phase, g.fingers), (TouchGesturePhase::Began, 1));
+        assert_eq!(g.center, pos2(50.0, 50.0));
+        assert!(input.gesture_active());
+        assert!(input.pointer_is_touch());
+
+        let r#move = vec![touch(1, TouchPhase::Move, pos2(60.0, 55.0)), Event::PointerMoved(pos2(60.0, 55.0))];
+        let out = frame_fix(&mut input, r#move);
+        assert!(out.iter().all(|e| matches!(e, Event::Touch { .. })), "movement is camera-only: {out:?}");
+        let g = input.gesture(TouchView::View3d).unwrap();
+        assert_eq!(g.phase, TouchGesturePhase::Changed);
+        assert_eq!(g.fingers, 1);
+        assert!((g.translation - vec2(10.0, 5.0)).length() < 1e-4);
+        assert_eq!((g.zoom, g.rotation), (1.0, 0.0));
+
+        let end = vec![touch(1, TouchPhase::End, pos2(60.0, 55.0)), release(pos2(60.0, 55.0)), Event::PointerGone];
+        let out = frame_fix(&mut input, end);
+        assert!(out.iter().all(|e| !matches!(e, Event::PointerButton { .. } | Event::PointerMoved(_))), "no pointer release leaks out: {out:?}");
+        let g = input.gesture(TouchView::View3d).expect("the gesture ends");
+        assert_eq!(g.phase, TouchGesturePhase::Ended);
+        assert!(!input.gesture_active());
+        assert!(!input.pointer_is_touch());
+    }
+
+    #[test]
     fn touch_outside_a_view_or_under_a_window_is_not_a_gesture() {
         let mut input = setup();
-        let _ = fix(&mut input, vec![touch(1, TouchPhase::Start, pos2(50.0, 50.0))]);
+        let _ = fix(&mut input, vec![touch(1, TouchPhase::Start, pos2(250.0, 50.0))]);
         // Outside the view rectangle: no gesture, no suppression.
         let moves = vec![
-            touch(2, TouchPhase::Start, pos2(250.0, 50.0)),
-            touch(1, TouchPhase::Move, pos2(55.0, 55.0)),
-            touch(2, TouchPhase::Move, pos2(255.0, 55.0)),
+            touch(2, TouchPhase::Start, pos2(260.0, 50.0)),
+            touch(1, TouchPhase::Move, pos2(255.0, 55.0)),
+            touch(2, TouchPhase::Move, pos2(265.0, 55.0)),
         ];
         let out = frame_fix(&mut input, moves.clone());
         assert_eq!(out, moves);
         assert!(input.gesture(TouchView::View3d).is_none());
         assert!(!input.gesture_active());
-        let _ = frame_fix(&mut input, vec![touch(1, TouchPhase::End, pos2(55.0, 55.0)), touch(2, TouchPhase::End, pos2(255.0, 55.0))]);
+        let _ = frame_fix(&mut input, vec![touch(1, TouchPhase::End, pos2(255.0, 55.0)), touch(2, TouchPhase::End, pos2(265.0, 55.0))]);
 
         // Inside the rectangle but covered by a floating window layer: not the view.
         let mut input = TouchInput::default();
@@ -984,18 +1037,14 @@ mod tests {
             touch(1, TouchPhase::Start, pos2(40.0, 100.0)),
             Event::PointerMoved(pos2(40.0, 100.0)),
             press(pos2(40.0, 100.0)),
+            touch(2, TouchPhase::Start, pos2(60.0, 100.0)),
+            Event::PointerMoved(pos2(60.0, 100.0)),
+            press(pos2(60.0, 100.0)),
         ];
         let out = fix(&mut input, start);
-        assert_eq!(out.len(), 3);
+        assert_eq!(out.len(), 2, "only the two Touch events pass: {out:?}");
+        assert!(out.iter().all(|e| matches!(e, Event::Touch { .. })));
 
-        let begin = frame_fix(
-            &mut input,
-            vec![
-                touch(2, TouchPhase::Start, pos2(60.0, 100.0)),
-                Event::PointerMoved(pos2(60.0, 100.0)),
-                press(pos2(60.0, 100.0)),
-            ],
-        );
         let g = input.gesture(TouchView::View3d).expect("gesture began");
         assert_eq!(g.phase, TouchGesturePhase::Began);
         assert_eq!(g.fingers, 2);
@@ -1004,13 +1053,6 @@ mod tests {
         assert_eq!(g.zoom, 1.0);
         assert_eq!(g.rotation, 0.0);
         assert!(input.gesture_active());
-        assert!(begin.iter().any(|e| matches!(e, Event::PointerButton { pressed: false, .. })), "old press was released");
-        assert!(begin.iter().any(|e| matches!(e, Event::PointerGone)));
-        assert!(!begin.iter().any(|e| matches!(e, Event::PointerButton { pressed: true, .. })), "second finger press suppressed: {begin:?}");
-        // The release was emitted right after the second Touch Start and before suppressed events.
-        let start_index = begin.iter().position(|e| matches!(e, Event::Touch { id, phase: TouchPhase::Start, .. } if id.0 == 2)).unwrap();
-        assert!(matches!(begin[start_index + 1], Event::PointerButton { pressed: false, .. }));
-        assert!(matches!(begin[start_index + 2], Event::PointerGone));
 
         // Two movement events in one frame accumulate total translation / zoom / rotation.
         let moved = frame_fix(
@@ -1147,9 +1189,13 @@ mod tests {
         assert!(out.iter().any(|e| matches!(e, Event::PointerGone)));
         assert!(!input.gesture_active());
         assert!(!input.pointer_is_touch());
-        // A later touch works as a single touch.
+        // A later touch works as a single 3D camera gesture again.
         let later = vec![touch(3, TouchPhase::Start, pos2(50.0, 50.0)), Event::PointerMoved(pos2(50.0, 50.0)), press(pos2(50.0, 50.0))];
-        assert_eq!(frame_fix(&mut input, later.clone()), later);
+        let out = frame_fix(&mut input, later);
+        assert!(out.iter().all(|e| matches!(e, Event::Touch { .. })));
+        let g = input.gesture(TouchView::View3d).expect("a later single touch starts a fresh gesture");
+        assert_eq!((g.phase, g.fingers), (TouchGesturePhase::Began, 1));
+        let _ = frame_fix(&mut input, vec![touch(3, TouchPhase::End, pos2(50.0, 50.0)), release(pos2(50.0, 50.0)), Event::PointerGone]);
 
         // Window focus loss during a gesture cancels and releases/unlocks.
         let _ = frame_fix(&mut input, vec![touch(4, TouchPhase::Start, pos2(80.0, 80.0)), Event::PointerMoved(pos2(80.0, 80.0)), press(pos2(80.0, 80.0))]);
@@ -1175,10 +1221,11 @@ mod tests {
         assert!(!input.gesture_active());
         assert!(!input.pointer_is_touch());
         // Next fix emits the cleanup pointer events and starts clean.
-        let out = frame_fix(&mut input, vec![touch(3, TouchPhase::Start, pos2(20.0, 20.0))]);
+        let out = frame_fix(&mut input, vec![touch(3, TouchPhase::Start, pos2(250.0, 20.0))]);
         assert!(out.iter().any(|e| matches!(e, Event::PointerGone)));
         assert_eq!(out.iter().filter(|e| matches!(e, Event::Touch { .. })).count(), 1);
         assert!(input.gesture(TouchView::View3d).is_none());
+        let _ = frame_fix(&mut input, vec![touch(3, TouchPhase::End, pos2(250.0, 20.0))]);
     }
 
     #[test]
@@ -1191,10 +1238,11 @@ mod tests {
         assert!(input.gesture_active());
         let out = frame_fix(&mut input, vec![touch(1, TouchPhase::Start, pos2(70.0, 70.0))]);
         assert!(out.iter().any(|e| matches!(e, Event::PointerGone)));
-        assert!(!input.gesture_active());
-        // The new single touch works normally again.
-        let events = vec![touch(1, TouchPhase::Move, pos2(72.0, 72.0)), Event::PointerMoved(pos2(72.0, 72.0))];
-        assert_eq!(frame_fix(&mut input, events.clone()), events);
+        let g = input.gesture(TouchView::View3d).expect("the reused id starts a fresh single contact");
+        assert_eq!((g.phase, g.fingers), (TouchGesturePhase::Began, 1));
+        let out = frame_fix(&mut input, vec![touch(1, TouchPhase::Move, pos2(72.0, 72.0)), Event::PointerMoved(pos2(72.0, 72.0))]);
+        assert!(out.iter().all(|e| matches!(e, Event::Touch { .. })));
+        let _ = frame_fix(&mut input, vec![touch(1, TouchPhase::End, pos2(72.0, 72.0)), Event::PointerGone]);
 
         // Mismatched End clears stale contacts too.
         let mut input = setup();
@@ -1205,8 +1253,10 @@ mod tests {
         assert!(out.iter().any(|e| matches!(e, Event::Touch { phase: TouchPhase::End, .. })));
         assert!(out.iter().any(|e| matches!(e, Event::PointerGone)));
         assert!(!input.gesture_active());
-        let events = vec![touch(1, TouchPhase::Start, pos2(50.0, 50.0))];
-        assert_eq!(frame_fix(&mut input, events.clone()), events);
+        let out = frame_fix(&mut input, vec![touch(1, TouchPhase::Start, pos2(50.0, 50.0))]);
+        assert!(out.iter().all(|e| matches!(e, Event::Touch { .. })));
+        assert!(input.gesture(TouchView::View3d).is_some());
+        let _ = frame_fix(&mut input, vec![touch(1, TouchPhase::End, pos2(50.0, 50.0)), Event::PointerGone]);
 
         // Unknown Moves are ignored and cannot wedge state.
         let mut input = setup();
@@ -1218,9 +1268,9 @@ mod tests {
     #[test]
     fn single_touch_end_with_missing_pointer_events_does_not_leave_primary_stuck() {
         let mut input = setup();
-        let _ = fix(&mut input, vec![touch(1, TouchPhase::Start, pos2(30.0, 40.0)), press(pos2(30.0, 40.0))]);
-        let out = frame_fix(&mut input, vec![touch(1, TouchPhase::End, pos2(30.0, 40.0))]);
-        assert!(out.iter().any(|e| matches!(e, Event::PointerButton { button: PointerButton::Primary, pressed: false, pos, .. } if *pos == pos2(30.0, 40.0))));
+        let _ = fix(&mut input, vec![touch(1, TouchPhase::Start, pos2(250.0, 40.0)), press(pos2(250.0, 40.0))]);
+        let out = frame_fix(&mut input, vec![touch(1, TouchPhase::End, pos2(250.0, 40.0))]);
+        assert!(out.iter().any(|e| matches!(e, Event::PointerButton { button: PointerButton::Primary, pressed: false, pos, .. } if *pos == pos2(250.0, 40.0))));
         assert!(out.iter().any(|e| matches!(e, Event::PointerGone)));
         assert_eq!(out.iter().filter(|e| matches!(e, Event::PointerButton { .. })).count(), 1);
     }
@@ -1240,8 +1290,8 @@ mod tests {
         let force_touch = |id, phase, pos| Event::Touch { device_id: TouchDeviceId(7), id: TouchId(id), phase, pos, force: Some(0.4) };
         let _ = fix(&mut input, vec![force_touch(1, TouchPhase::Start, pos2(40.0, 100.0))]);
         let _ = frame_fix(&mut input, vec![force_touch(2, TouchPhase::Start, pos2(60.0, 100.0))]);
-        let g = input.gesture(TouchView::View3d).expect("force Some touch starts a gesture");
-        assert_eq!(g.phase, TouchGesturePhase::Began);
+        let g = input.gesture(TouchView::View3d).expect("force Some touch continues the gesture");
+        assert!(matches!(g.phase, TouchGesturePhase::Began | TouchGesturePhase::Changed));
         assert_eq!(g.fingers, 2);
     }
 
@@ -1295,6 +1345,7 @@ mod tests {
         assert!(input.pointer_is_touch());
         let _ = frame_fix(&mut input, vec![touch(1, TouchPhase::End, pos2(50.0, 50.0)), Event::PointerGone]);
         assert!(!input.pointer_is_touch());
+        assert!(!input.gesture_active());
         let _ = frame_fix(&mut input, vec![Event::PointerMoved(pos2(12.0, 12.0))]);
         assert!(!input.pointer_is_touch());
     }

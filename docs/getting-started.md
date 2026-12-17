@@ -776,13 +776,13 @@ For power users the same placement can be given on the command line when launchi
 
 ## Touch input
 
-SubCraft works with touchscreens for painting, viewport navigation and the interface:
+SubCraft works with touchscreens for viewport navigation and the interface:
 
-- **3D view:** 1 finger paints or uses the active tool; 2 fingers pinch to zoom, drag to orbit, twist to roll the camera; 3 fingers drag to pan.
+- **3D view:** 1 finger orbits the camera; 2 fingers drag to pan, pinch to zoom and twist to roll; 3 fingers drag to pan. Touch never paints or runs a tool in the 3D view; the pencil is the painting tool.
 - **2D view:** 1 finger paints or uses the active tool; 2 fingers pinch to zoom, drag to pan, twist to rotate the texture.
 - **Interface:** tap or drag controls and sliders; drag to scroll panels, dialogs and lists.
 
-When a second finger touches a view while a stroke is in progress, the stroke is released and the fingers navigate instead of painting through it. Two- and three-finger gestures in the views are consumed by navigation, and single-finger taps still click UI controls.
+When a touch starts in a view it is consumed by navigation instead of clicking or painting through it, and single-finger taps still click UI controls outside the views.
 
 **Linux and niri:** on native Wayland, winit delivers touchscreen fingers as `wl_touch` when the compositor advertises the seat touch capability. Under `SUBCRAFT_X11=1` / `--x11` (the existing pen-tablet workaround on niri) touch is delivered through XWayland as XInput2 touch. If touch does not arrive on native Wayland, try starting with `SUBCRAFT_X11=1 subcraft` when XWayland is available; the startup log records which touch path is active, and `SUBCRAFT_INPUT_LOG=1` logs every touch and pointer event. If a touch is interrupted (window focus loss, device removal or a missing touch end), SubCraft releases the held pointer and clears the gesture state so the next tap works without restarting. Pen tablets keep pressure, tilt and side buttons; the X11 pressure backend ignores touch devices so fingers are not duplicated or stolen.
 

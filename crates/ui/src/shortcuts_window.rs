@@ -32,8 +32,8 @@ pub const FIXED_GESTURES: &[(&str, &str)] = &[
 
 /// Touchscreen gestures for the 3D and 2D views and the rest of the interface.
 pub const TOUCH_GESTURES: &[(&str, &str)] = &[
-    ("3D view: 1 finger", "paint / use the active tool"),
-    ("3D view: 2 fingers", "pinch zoom, drag orbit, twist roll"),
+    ("3D view: 1 finger", "orbit the camera (paint with a pencil)"),
+    ("3D view: 2 fingers", "drag pan, pinch zoom, twist roll"),
     ("3D view: 3 fingers", "drag pan"),
     ("2D view: 1 finger", "paint / use the active tool"),
     ("2D view: 2 fingers", "pinch zoom, drag pan, twist rotate"),
@@ -188,7 +188,7 @@ mod tests {
     #[test]
     fn touch_gesture_help_names_both_views_and_the_interface() {
         let text = TOUCH_GESTURES.iter().map(|(what, how)| format!("{what}: {how}")).collect::<Vec<_>>().join("\n");
-        for want in ["3D view: 2 fingers", "pinch zoom, drag orbit, twist roll", "3D view: 3 fingers", "2D view: 2 fingers", "twist rotate", "drag to scroll"] {
+        for want in ["3D view: 1 finger", "orbit", "3D view: 2 fingers", "drag pan, pinch zoom, twist roll", "3D view: 3 fingers", "2D view: 2 fingers", "twist rotate", "drag to scroll"] {
             assert!(text.contains(want), "{want} missing from {text}");
         }
         assert!(matches("3 fingers", &format!("{} {}", TOUCH_GESTURES[2].0, TOUCH_GESTURES[2].1)));
